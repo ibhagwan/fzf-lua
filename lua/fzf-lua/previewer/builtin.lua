@@ -1253,11 +1253,16 @@ function Previewer.buffer_or_file:do_syntax(entry)
   end
   if ft == "diff" or ft == "git" then
     api.nvim_buf_call(bufnr, function()
-      api.nvim_exec_autocmds("FileType", { pattern = ft, modeline = false })
+      if vim.bo[bufnr].filetype == "" then
+        vim.bo[bufnr].filetype = ft
+      else
+        -- Fallback detection set the option with FileType ignored.
+        api.nvim_exec_autocmds("FileType", { pattern = ft, modeline = false })
+      end
     end)
   end
 
-  -- Use buf local var as setting ft might have unintended consequences
+  -- Keep the detected filetype available even when the option is left unset.
   -- used in `update_render_markdown`, `attach_snacks_image`
   vim.b[bufnr]._ft = ft
 
