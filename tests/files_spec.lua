@@ -98,6 +98,31 @@ T["files"]["previewer"]["builtin"] = new_set({ parametrize = { { "ci" }, { "buil
   end,
 })
 
+T["files"]["diff preview sets its filetype before notifying FileType"] = function()
+  local patch = exec_lua(
+    [[
+    _G._diff_preview_filetypes = {}
+    vim.api.nvim_create_autocmd("FileType", {
+      pattern = "diff",
+      callback = function(args)
+        table.insert(_G._diff_preview_filetypes, vim.bo[args.buf].filetype)
+      end,
+    })
+    local path = vim.fn.tempname() .. ".patch"
+    assert(vim.fn.writefile({}, path) == 0)
+    return path
+  ]]
+  )
+  helpers.FzfLua.fzf_exec(child, { patch }, {
+    previewer = "builtin",
+    __expect_lines = false,
+    __after_open = function()
+      child.wait_until(function() return child.lua_get([[#_G._diff_preview_filetypes]]) > 0 end)
+      eq(child.lua_get([[_G._diff_preview_filetypes]]), { "diff" })
+    end,
+  })
+end
+
 T["files"]["icons"] = new_set({ parametrize = { { "devicons" }, { "mini" } } })
 
 T["files"]["icons"]["defaults"] = new_set({ parametrize = { { "+attrs" }, { "-attrs" } } }, {
