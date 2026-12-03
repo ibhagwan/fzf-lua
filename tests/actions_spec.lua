@@ -199,4 +199,153 @@ T["actions"]["buflisted #2561"] = function()
   eq(true, child.bo.buflisted)
 end
 
+T["actions"]["toggle_cwd_only flips cwd_only and re-calls the picker"] = function()
+  exec_lua(
+    [[
+    local actions = require("fzf-lua.actions")
+    _G._toggled = nil
+    local opts = {
+      cwd_only = false,
+      __call_opts = {},
+      __call_fn = function(o) _G._toggled = o end,
+    }
+    actions.toggle_cwd_only(nil, opts)
+    assert(_G._toggled ~= nil, "toggle_cwd_only did not call __call_fn")
+    assert(_G._toggled.cwd_only == true, "cwd_only was not toggled on")
+    assert(_G._toggled.resume == true, "toggle should resume the picker")
+    _G._toggled = nil
+    local opts2 = {
+      cwd_only = true,
+      __call_opts = {},
+      __call_fn = function(o) _G._toggled = o end,
+    }
+    actions.toggle_cwd_only(nil, opts2)
+    assert(_G._toggled ~= nil, "toggle_cwd_only did not call __call_fn")
+    assert(_G._toggled.cwd_only == false, "cwd_only was not toggled off")
+  ]]
+  )
+end
+
+T["actions"]["toggle_cwd_only has a header label reflecting the state"] = function()
+  local labels = exec_lua(
+    [[
+    local actions = require("fzf-lua.actions")
+    local def = require("fzf-lua.core").ACTION_DEFINITIONS[actions.toggle_cwd_only]
+    assert(type(def) == "table" and type(def[1]) == "function", "missing ACTION_DEFINITIONS label")
+    return def[1]({ cwd_only = true }) .. "|" .. def[1]({ cwd_only = false, cwd = "/tmp/x" })
+  ]]
+  )
+  eq("Show all files|Filter " .. FzfLua.utils.ansi_codes.blue("/tmp/x"), labels)
+end
+
+T["actions"]["toggle_cwd_only follows cwd_only with cwd_header across toggles"] = function()
+  exec_lua(
+    [[
+    local actions = require("fzf-lua.actions")
+    local config = require("fzf-lua.config")
+    _G._toggled = nil
+    local opts = {
+      cwd_only = false,
+      __call_opts = {},
+      __call_fn = function(o) _G._toggled = o end,
+    }
+    -- first toggle on: cwd_header should become true
+    actions.toggle_cwd_only(nil, opts)
+    assert(_G._toggled.cwd_only == true, "cwd_only not toggled on")
+    assert(_G._toggled.cwd_header == true, "cwd_header should follow cwd_only on")
+    -- the real picker re-calls the provider with the action's opts, which go
+    -- through normalize_opts (resume path) before the next toggle sees them;
+    -- toggle_opt's table has no nested __call_opts, normalize_opts recreates it
+    local o1 = config.normalize_opts(_G._toggled, "oldfiles")
+    assert(o1.cwd_only == true and o1.cwd_header == true, "state lost across normalize")
+    assert(o1.__call_opts.cwd_header == true, "cwd_header lost in __call_opts across normalize")
+    assert(o1.__call_opts.__cwd_header_explicit == false, "explicit flag lost across normalize")
+    -- second toggle off through the same boundary: cwd_header false again
+    o1.__call_fn = function(o) _G._toggled2 = o end
+    actions.toggle_cwd_only(nil, o1)
+    assert(_G._toggled2.cwd_only == false, "cwd_only not toggled off")
+    assert(_G._toggled2.cwd_header == false, "cwd_header should follow cwd_only off")
+  ]]
+  )
+end
+
+T["actions"]["toggle_cwd_only never overrides an explicit cwd_header"] = function()
+  exec_lua(
+    [[
+    local actions = require("fzf-lua.actions")
+    local config = require("fzf-lua.config")
+    _G._toggled = nil
+    -- `:FzfLua oldfiles cwd_header=false` -> cwd_header=false in __call_opts
+    local opts = {
+      cwd_only = false,
+      __call_opts = { cwd_header = false },
+      __call_fn = function(o) _G._toggled = o end,
+    }
+    actions.toggle_cwd_only(nil, opts)
+    assert(_G._toggled.cwd_only == true, "cwd_only not toggled on")
+    assert(_G._toggled.cwd_header == false, "explicit cwd_header=false was overridden")
+    -- go through the normalize boundary the real picker uses on re-call
+    local o1 = config.normalize_opts(_G._toggled, "oldfiles")
+    assert(o1.cwd_header == false, "explicit cwd_header=false lost after normalize")
+    assert(o1.__call_opts.cwd_header == false, "explicit cwd_header lost in __call_opts")
+    assert(o1.__call_opts.__cwd_header_explicit == true, "explicit flag not retained")
+    -- toggle back off through the boundary: still not overridden
+    o1.__call_fn = function(o) _G._toggled2 = o end
+    actions.toggle_cwd_only(nil, o1)
+    assert(_G._toggled2.cwd_only == false, "cwd_only not toggled off")
+    assert(_G._toggled2.cwd_header == false, "explicit cwd_header=false overridden on 2nd toggle")
+    -- explicit cwd_header=true wins as well
+    _G._toggled3 = nil
+    local opts3 = {
+      cwd_only = true,
+      __call_opts = { cwd_header = true },
+      __call_fn = function(o) _G._toggled3 = o end,
+    }
+    actions.toggle_cwd_only(nil, opts3)
+    assert(_G._toggled3.cwd_header == true, "explicit cwd_header=true was overridden")
+  ]]
+  )
+end
+
+T["actions"]["cwd header is hidden with cwd_only + cwd_header=false"] = function()
+  local res = exec_lua(
+    [[
+    local config = require("fzf-lua.config")
+    local core = require("fzf-lua.core")
+    local function header(o)
+      local opts = config.normalize_opts(o, "oldfiles")
+      core.set_header(opts)
+      return opts.fzf_opts["--header"] or ""
+    end
+    return header({ cwd_only = true, cwd_header = false }) .. "\n@@\n" .. header({ cwd_only = true, cwd_header = true })
+  ]]
+  )
+  local off, on = res:match("^(.-)\n@@\n(.*)$")
+  eq(nil, off:match("cwd: "))
+  assert(on:match("cwd: "), "cwd header missing with cwd_header=true: " .. on)
+end
+
+T["actions"]["oldfiles binds ctrl-g to toggle_cwd_only by default"] = function()
+  local bound = exec_lua(
+    [[
+    require("fzf-lua").setup({ "default" })
+    local actions = require("fzf-lua.actions")
+    -- declared binding in the defaults: array-style, [1] is the action fn,
+    -- reuse = true keeps the picker window open across the toggle
+    local defaults = require("fzf-lua.defaults").defaults
+    local a = defaults.oldfiles.actions and defaults.oldfiles.actions["ctrl-g"]
+    if type(a) ~= "table" then return "no-table" end
+    if a[1] ~= actions.toggle_cwd_only then return "bad-[1]" end
+    if a.reuse ~= true then return "bad-reuse" end
+    -- normalized picker opts resolve it to { fn = ..., reuse = true }
+    local config = require("fzf-lua.config")
+    local opts = config.normalize_opts({}, "oldfiles")
+    local n = opts.actions and opts.actions["ctrl-g"]
+    if type(n) == "table" and n.fn == actions.toggle_cwd_only and n.reuse == true then return "ok" end
+    return "bad-normalized"
+  ]]
+  )
+  eq("ok", bound)
+end
+
 return T

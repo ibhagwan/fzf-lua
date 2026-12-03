@@ -45,6 +45,16 @@ M.ACTION_DEFINITIONS = {
       end
     end,
   },
+  [actions.toggle_cwd_only]   = {
+    function(o)
+      if o.cwd_only then
+        return "Show all files"
+      else
+        return "Filter "
+          .. FzfLua.utils.ansi_codes.blue(path.HOME_to_tilde((o.cwd or vim.uv.cwd())))
+      end
+    end,
+  },
   [actions.grep_lgrep]        = {
     function(o)
       if o.is_live then

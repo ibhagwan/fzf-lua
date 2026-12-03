@@ -1208,6 +1208,7 @@ M._action_to_helpstr = {
   [actions.toggle_ignore]        = "toggle-ignore",
   [actions.toggle_hidden]        = "toggle-hidden",
   [actions.toggle_follow]        = "toggle-follow",
+  [actions.toggle_cwd_only]      = "toggle-cwd-only",
   [actions.grep_lgrep]           = "grep<->lgrep",
   [actions.sym_lsym]             = "sym<->lsym",
   [actions.tmux_buf_set_reg]     = "set-register",

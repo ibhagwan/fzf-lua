@@ -1053,6 +1053,8 @@ M.defaults.args = {
 ---@field include_current_session? boolean
 ---Exclude the current buffer from the list.
 ---@field ignore_current_buffer? boolean
+---Limit results to files from the current working directory only.
+---@field cwd_only? boolean
 M.defaults.oldfiles = {
   previewer               = M._default_previewer_fn,
   file_icons              = 1, ---@type integer|boolean
@@ -1065,7 +1067,8 @@ M.defaults.oldfiles = {
   fzf_opts                = { ["--tiebreak"] = "index", ["--multi"] = true },
   _fzf_nth_devicons       = true,
   _actions                = function() return M.globals.actions.files end,
-  _headers                = { "cwd" },
+  actions                 = { ["ctrl-g"] = { actions.toggle_cwd_only, reuse = true } },
+  _headers                = { "actions", "cwd" },
   _resume_reload          = true,
 }
 

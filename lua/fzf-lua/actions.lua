@@ -1326,6 +1326,26 @@ M.toggle_follow = function(_, opts)
   M.toggle_opt(opts, "follow")
 end
 
+-- Toggle oldfiles between all history entries and entries under the
+-- current working directory only (`cwd_only`).
+-- `toggle_opt` re-calls the picker with `opts.__call_opts` (the original
+-- call opts), so the `cwd:` header state is written there: it follows
+-- `cwd_only` unless the caller explicitly set `cwd_header`, e.g.
+-- `:FzfLua oldfiles cwd_header=false` never shows the cwd header.
+M.toggle_cwd_only = function(_, opts)
+  local co = opts.__call_opts or {}
+  opts.__call_opts = co
+  -- cache on first toggle whether cwd_header was explicitly provided in the
+  -- original call opts, later toggles must not mistake our own value for it
+  if co.__cwd_header_explicit == nil then
+    co.__cwd_header_explicit = co.cwd_header ~= nil
+  end
+  if not co.__cwd_header_explicit then
+    co.cwd_header = not opts.cwd_only
+  end
+  M.toggle_opt(opts, "cwd_only")
+end
+
 M.tmux_buf_set_reg = function(selected, opts)
   if not selected[1] then return end
   local buf = selected[1]:match("^%[(.-)%]")
