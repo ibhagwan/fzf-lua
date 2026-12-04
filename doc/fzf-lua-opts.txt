@@ -1,4 +1,4 @@
-*fzf-lua-opts.txt*      For Neovim >= 0.9.0      Last change: 2026 November 19
+*fzf-lua-opts.txt*      For Neovim >= 0.9.0      Last change: 2026 November 24
 
 ==============================================================================
 Table of Contents                             *fzf-lua-opts-table-of-contents*
@@ -2449,6 +2449,13 @@ oldfiles.ignore_current_buffer   *fzf-lua-opts-oldfiles.ignore_current_buffer*
 Type: `boolean`, Default: `true`
 
 Exclude the current buffer from the list.
+
+
+oldfiles.cwd_only                             *fzf-lua-opts-oldfiles.cwd_only*
+
+Type: `boolean`, Default: `nil`
+
+Limit results to files from the current working directory only.
 
 
                                                                               

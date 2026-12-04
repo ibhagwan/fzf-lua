@@ -1839,6 +1839,12 @@ Type: `boolean`, Default: `true`
 
 Exclude the current buffer from the list.
 
+##### oldfiles.cwd_only
+
+Type: `boolean`, Default: `nil`
+
+Limit results to files from the current working directory only.
+
 #### packadd
 
 `:packadd <package>`.
