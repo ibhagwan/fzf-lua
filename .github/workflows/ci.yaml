@@ -50,6 +50,16 @@ jobs:
         with:
           fetch-depth: 0 # full clone to test on pinned sha
 
+      - name: Install Scoop (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+          Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression
+          Join-Path (Resolve-Path ~).Path "scoop\shims" >> $Env:GITHUB_PATH
+          # TODO: https://github.com/rhysd/action-setup-vim/pull/84
+          scoop install unzip
+
       - uses: rhysd/action-setup-vim@v1
         if: matrix.rev != 'puc-lua'
         with:
@@ -62,14 +72,6 @@ jobs:
           wget -O - https://github.com/neovim/neovim-releases/releases/download/nightly/nvim-linux-x86_64-puc.tar.gz | tar zxfv -
           sudo cp -r nvim-linux-x86_64-puc/* /usr/local/
           rm nvim-linux-x86_64-puc/ -rf
-
-      - name: Install Scoop (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-          Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression
-          Join-Path (Resolve-Path ~).Path "scoop\shims" >> $Env:GITHUB_PATH
 
       - name: Install Dependencies
         shell: bash
