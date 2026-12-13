@@ -463,6 +463,7 @@ local toggle_preview = function(opts, screen_opts)
   opts = opts or {}
   child.wait_until(function() return child.api.nvim_get_mode().mode == "t" end)
   exec_lua([[require("fzf-lua.win").toggle_preview()]])
+  child.cmd("redraw")
   if helpers.IS_WIN() then
     vim.uv.sleep(250)
   elseif opts.preview then
