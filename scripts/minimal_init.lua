@@ -19,6 +19,9 @@ vim.env.FZF_DEFAULT_OPTS_FILE = nil
 vim.env.FZF_DEFAULT_COMMAND = nil
 vim.env.FZF_API_KEY = nil
 vim.env.LC_ALL = "C"
+-- Hide the SSH hostname item of the default 'statusline' (nvim 0.13) so it
+-- doesn't leak into mini.test child instances and reference screenshots.
+vim.env.SSH_CONNECTION = nil
 
 -- make _G.FzfLua usable in test (e.g. headless_spec.lua)
 require("fzf-lua")
