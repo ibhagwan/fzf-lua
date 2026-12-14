@@ -57,8 +57,6 @@ jobs:
           Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
           Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression
           Join-Path (Resolve-Path ~).Path "scoop\shims" >> $Env:GITHUB_PATH
-          # TODO: https://github.com/rhysd/action-setup-vim/pull/84
-          scoop install unzip
 
       - uses: rhysd/action-setup-vim@v1
         if: matrix.rev != 'puc-lua'
