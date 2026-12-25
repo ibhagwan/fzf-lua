@@ -6,7 +6,7 @@ local err = function(f, ...)
   assert(not _ok, _err)
 end
 
--- Drives the function registered by `stringify_data2` (the RPC receiving
+-- Drives the function registered by `stringify*` (the RPC receiving
 -- function) synchronously, as if fzf sent `lines` via the action pipe:
 -- stubs `uv.pipe_connect` to succeed immediately and `vim.schedule` to
 -- run inline. `cmd` is the stringified shell command, from which the
@@ -50,6 +50,39 @@ describe("Testing shell module", function()
     -- resume query is set from the last line ("{q}")
     assert(FzfLua.config.resume_get("query", opts) == "query")
     assert(opts.last_query == "query")
+  end)
+
+  it("stringify_cmd runs request cleanup after the command exits", function()
+    local cleaned = false
+    local tmp = vim.fn.tempname()
+    vim.fn.writefile({ "x" }, tmp)
+    local cmd = shell.stringify_cmd(function()
+      return {
+        cmd = "exit 0",
+        cleanup = function()
+          vim.fn.delete(tmp)
+          cleaned = true
+        end,
+      }
+    end, {}, "{}")
+    simulate_fzf_output(cmd, { "entry" })
+    assert(vim.wait(5000, function() return cleaned end, 20), "cleanup was not called")
+    assert(vim.fn.filereadable(tmp) == 0)
+  end)
+
+  it("stringify_cmd runs request cleanup when shell startup raises", function()
+    local libuv = require("fzf-lua.libuv")
+    local orig_async_spawn = libuv.async_spawn
+    local cleaned = false
+    local cmd = shell.stringify_cmd(function()
+      return { cmd = "true", cleanup = function() cleaned = true end }
+    end, {}, "{}")
+    libuv.async_spawn = function() error("spawn boom") end
+    local ok_, err_ = pcall(simulate_fzf_output, cmd, { "entry" })
+    libuv.async_spawn = orig_async_spawn
+    assert(not ok_, "expected spawn error")
+    assert(tostring(err_):find("spawn boom", 1, true), tostring(err_))
+    assert(cleaned, "cleanup was not called")
   end)
 
   it("stringify_data2 '{n} {q}' order keeps zero-match/zero-selected detection", function()

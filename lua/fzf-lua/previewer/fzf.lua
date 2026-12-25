@@ -768,7 +768,10 @@ function Previewer.nvim_server:cmdline(_)
       end
       pcall(vim.fn.delete, request.dir, "rf")
     end
-    local pid, err = make_screenshot(screenshot, addr, lines, columns, request)
+    local call_ok, pid, err = pcall(make_screenshot, screenshot, addr, lines, columns, request)
+    if not call_ok then
+      err, pid = pid, nil
+    end
     if err then
       cleanup()
       return "echo "
