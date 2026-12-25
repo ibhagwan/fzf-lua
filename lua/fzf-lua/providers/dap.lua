@@ -1,5 +1,6 @@
 local core = require "fzf-lua.core"
 local utils = require "fzf-lua.utils"
+local path = require "fzf-lua.path"
 local config = require "fzf-lua.config"
 local make_entry = require "fzf-lua.make_entry"
 
@@ -110,13 +111,14 @@ M.breakpoints = function(opts)
       for _, b in ipairs(bps) do
         vim.schedule(function()
           local entry = make_entry.lcol(b, opts)
-          entry = string.format(
-            "[%s]%s%s",
-            -- tostring(opts._locations[i].bufnr),
-            utils.ansi_codes.yellow(tostring(b.bufnr)),
-            utils.nbsp,
-            make_entry.file(entry, opts)
-          )
+          local file = make_entry.file(entry, opts)
+          if not file then
+            coroutine.resume(co)
+            return
+          end
+          entry = string.format("[%s]", utils.ansi_codes.yellow(tostring(b.bufnr))) .. path.get_entry_separator(
+              opts
+            ) .. utils.nbsp .. file
           cb(entry, function()
             coroutine.resume(co)
           end)

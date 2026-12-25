@@ -225,7 +225,7 @@ return {
         elseif (_is_win or ffi) and #entries > 1 then
           local qf_items = {}
           for _, e in ipairs(entries) do
-            local text = e.stripped:match(":%d+:%d?%d?%d?%d?:?(.*)$") or ""
+            local text = FzfLua.path.entry_to_text(e.stripped, o)
             table.insert(qf_items, {
               filename = e.path,
               lnum = e.line or 0,

@@ -457,6 +457,10 @@ require("fzf-lua").setup {
   -- Uncomment if your terminal/font does not support unicode character
   -- 'EN SPACE' (U+2002), the below sets it to 'NBSP' (U+00A0) instead
   -- nbsp = '\xc2\xa0',
+  -- Separator between entry fields (`file`, `line`, `column`, `text`).
+  -- Default is ASCII US + colon (`"\31:"`); set to ":" to restore the
+  -- legacy colon format.
+  -- entry_separator = ":",
   -- Function override for opening the help window (default bound to `<F1>`)
   -- Override this function if you want to customize window config of the
   -- help window (location, width, border, etc.)

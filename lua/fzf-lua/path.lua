@@ -7,6 +7,727 @@ local string_byte = string.byte
 
 local M = {}
 
+---Default separator between location fields (`file`, `line`, `col`, `text`).
+---ASCII US (`0x1F`) + colon keeps the visible colon in fzf `--with-nth`
+---while avoiding ambiguity with colons in file names. Set to `":"` through
+---`setup({ entry_separator = ":" })` to restore the legacy format.
+---@type string
+M.DEFAULT_ENTRY_SEPARATOR = "\31:"
+---@type string
+M.entry_separator = M.DEFAULT_ENTRY_SEPARATOR
+
+---@param opts? table
+---@return string
+function M.get_entry_separator(opts)
+  local sep = opts and opts.entry_separator
+  if type(sep) == "string" and #sep > 0 then return sep end
+  return M.entry_separator
+end
+
+---@param bin string
+---@return boolean
+function M.is_rg_bin(bin)
+  local b = bin:lower()
+  return b == "rg" or b == "rg.exe"
+end
+
+---@param sep? string
+---@return string
+function M.entry_delimiter(sep)
+  sep = sep or M.entry_separator
+  if sep == ":" then return "[:]" end
+  return (utils.rg_escape(sep):gsub("%]", "\\]"))
+end
+
+---Decode ripgrep separator backslash escapes (shell quotes are removed by the scanner).
+---@param value string
+---@return string
+function M.decode_rg_separator(value)
+  local out, i = {}, 1
+  while i <= #value do
+    local ch = value:sub(i, i)
+    if ch == "\\" and i < #value then
+      local nxt = value:sub(i + 1, i + 1)
+      if nxt == "x" and value:sub(i + 2, i + 3):match("^%x%x$") then
+        out[#out + 1] = string.char(assert(tonumber(value:sub(i + 2, i + 3), 16)))
+        i = i + 4
+      elseif nxt == "t" then
+        out[#out + 1] = "\t"
+        i = i + 2
+      elseif nxt == "n" then
+        out[#out + 1] = "\n"
+        i = i + 2
+      elseif nxt == "r" then
+        out[#out + 1] = "\r"
+        i = i + 2
+      elseif nxt == "0" then
+        out[#out + 1] = string.char(0)
+        i = i + 2
+      elseif nxt == "\\" then
+        out[#out + 1] = "\\"
+        i = i + 2
+      else
+        out[#out + 1] = ch
+        i = i + 1
+      end
+    else
+      out[#out + 1] = ch
+      i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
+---Return the raw value of the last `--field-match-separator` occurrence.
+---@param cmd string
+---@param flag? string option name, defaults to `--field-match-separator`
+---@return string?
+function M.last_rg_field_separator(cmd, flag)
+  flag = flag or "--field-match-separator"
+  local last, pos = nil, 1
+  while true do
+    local s, e = cmd:find(flag, pos, true)
+    if not (s and e) then break end
+    pos = e + 1
+    local i = e + 1
+    local skip = false
+    local ch = cmd:sub(i, i)
+    if ch == "=" then
+      i = i + 1
+    elseif ch == " " or ch == "\t" then
+      while i <= #cmd and cmd:sub(i, i):match("%s") do
+        i = i + 1
+      end
+    else
+      skip = true
+    end
+    if not skip and i <= #cmd then
+      local quote = cmd:sub(i, i)
+      if quote == "'" or quote == '"' then
+        local j = cmd:find(quote, i + 1, true)
+        if j then
+          last = cmd:sub(i + 1, j - 1)
+          pos = j + 1
+        else
+          last = cmd:sub(i + 1)
+          pos = #cmd + 1
+        end
+      else
+        local j = cmd:find("%s", i)
+        if j then
+          last = cmd:sub(i, j - 1)
+          pos = j + 1
+        else
+          last = cmd:sub(i)
+          pos = #cmd + 1
+        end
+      end
+    end
+  end
+  return last
+end
+
+-- ripgrep options that take a separate argument token
+local rg_value_opts = {
+  ["-e"] = true,
+  ["--regexp"] = true,
+  ["-f"] = true,
+  ["--file"] = true,
+  ["-g"] = true,
+  ["--glob"] = true,
+  ["--iglob"] = true,
+  ["-t"] = true,
+  ["--type"] = true,
+  ["-T"] = true,
+  ["--type-not"] = true,
+  ["--type-add"] = true,
+  ["--type-clear"] = true,
+  ["-A"] = true,
+  ["--after-context"] = true,
+  ["-B"] = true,
+  ["--before-context"] = true,
+  ["-C"] = true,
+  ["--context"] = true,
+  ["-m"] = true,
+  ["--max-count"] = true,
+  ["-M"] = true,
+  ["--max-columns"] = true,
+  ["-d"] = true,
+  ["--max-depth"] = true,
+  ["-j"] = true,
+  ["--threads"] = true,
+  ["-E"] = true,
+  ["--encoding"] = true,
+  ["--engine"] = true,
+  ["--path-separator"] = true,
+  ["--sort"] = true,
+  ["--sortr"] = true,
+  ["--replace"] = true,
+  ["-r"] = true,
+  ["--label"] = true,
+  ["--ignore-file"] = true,
+  ["--max-filesize"] = true,
+  ["--regex-size-limit"] = true,
+  ["--dfa-size-limit"] = true,
+  ["--pre"] = true,
+  ["--pre-glob"] = true,
+  ["--hostname-bin"] = true,
+  ["--hyperlink-format"] = true,
+  ["--colors"] = true,
+  ["--color"] = true,
+  ["--context-separator"] = true,
+  ["--field-context-separator"] = true,
+  ["--field-match-separator"] = true,
+  ["--binary-files"] = true,
+}
+
+---@param tok string
+---@return boolean
+local function rg_takes_arg(tok)
+  if rg_value_opts[tok] then return true end
+  if tok:match("^%-%a[%a%d]*$") then
+    for k = 2, #tok do
+      if rg_value_opts["-" .. tok:sub(k, k)] then return k == #tok end
+    end
+  end
+  return false
+end
+
+---@param tok string
+---@return boolean
+function M.rg_takes_arg(tok)
+  return rg_takes_arg(tok)
+end
+
+---@param command string
+---@param start integer index of the `$` in `$(...)`
+---@return integer index after the closing `)`
+local function skip_command_substitution(command, start)
+  local n = #command
+  local depth, j, q = 1, start + 2, nil
+  while j <= n and depth > 0 do
+    local cj = command:sub(j, j)
+    if q then
+      if q == '"' and cj == "$" and command:sub(j + 1, j + 1) == "(" then
+        j = skip_command_substitution(command, j)
+      elseif cj == "\\" and q == '"' then
+        j = j + 2
+      elseif cj == q then
+        q = nil
+        j = j + 1
+      else
+        j = j + 1
+      end
+    elseif cj == "'" and not utils.__IS_WINDOWS then
+      q = "'"
+      j = j + 1
+    elseif cj == '"' then
+      q = '"'
+      j = j + 1
+    elseif cj == "\\" and not utils.__IS_WINDOWS then
+      j = j + 2
+    elseif cj == "^" and utils.__IS_WINDOWS then
+      j = j + 2
+    elseif cj == "$" and not utils.__IS_WINDOWS and command:sub(j + 1, j + 1) == "(" then
+      depth = depth + 1
+      j = j + 2
+    elseif cj == "(" then
+      depth = depth + 1
+      j = j + 1
+    elseif cj == ")" then
+      depth = depth - 1
+      j = j + 1
+    else
+      j = j + 1
+    end
+  end
+  return j
+end
+
+---@param command string
+---@param start integer index of the opening backtick
+---@return integer index after the closing backtick
+local function skip_backtick_substitution(command, start)
+  local n = #command
+  local j = start + 1
+  while j <= n do
+    local cj = command:sub(j, j)
+    if cj == "\\" then
+      j = j + 2
+    elseif cj == "`" then
+      return j + 1
+    else
+      j = j + 1
+    end
+  end
+  return j
+end
+
+M.skip_backtick_substitution = skip_backtick_substitution
+
+---Parse a libuv caret-escaped quoted argument starting at `^"`.
+---@param command string
+---@param start integer
+---@return integer end_pos
+---@return string value
+function M.windows_quoted(command, start)
+  local n = #command
+  local j = start + 2
+  local out = {}
+  while j <= n do
+    local cj = command:sub(j, j)
+    if cj == "^" and command:sub(j + 1, j + 1) == '"' then
+      j = j + 2
+      break
+    elseif cj == '"' then
+      j = j + 1
+      break
+    elseif cj == "\\" then
+      local k = j
+      while k <= n and command:sub(k, k) == "\\" do
+        k = k + 1
+      end
+      local nback = k - j
+      local caret_quote = command:sub(k, k + 1) == '^"'
+      local quote = command:sub(k, k) == '"'
+      if caret_quote or quote then
+        out[#out + 1] = string.rep("\\", math.floor(nback / 2))
+        local delim_len = caret_quote and 2 or 1
+        if nback % 2 == 1 then
+          out[#out + 1] = '"'
+          j = k + delim_len
+        else
+          j = k + delim_len
+          break
+        end
+      else
+        out[#out + 1] = string.rep("\\", nback)
+        j = k
+      end
+    elseif cj == "^" and j < n then
+      out[#out + 1] = command:sub(j + 1, j + 1)
+      j = j + 2
+    elseif cj == '"' then
+      out[#out + 1] = '"'
+      j = j + 1
+    else
+      out[#out + 1] = cj
+      j = j + 1
+    end
+  end
+  return j, table.concat(out)
+end
+
+M.skip_command_substitution = skip_command_substitution
+
+---@param command string
+---@param i integer
+---@return integer
+local function skip_shell_token(command, i)
+  local n = #command
+  while i <= n do
+    local ch = command:sub(i, i)
+    if ch == "$" and not utils.__IS_WINDOWS and command:sub(i + 1, i + 1) == "(" then
+      i = skip_command_substitution(command, i)
+    elseif ch == "`" and not utils.__IS_WINDOWS then
+      i = skip_backtick_substitution(command, i)
+    elseif ch == "^" and utils.__IS_WINDOWS and command:sub(i + 1, i + 1) == '"' then
+      i = M.windows_quoted(command, i)
+    elseif ch == "^" and utils.__IS_WINDOWS then
+      i = i + 2
+    elseif ch == "'" and not utils.__IS_WINDOWS then
+      local j = command:find("'", i + 1, true)
+      i = j and j + 1 or n + 1
+    elseif ch == '"' then
+      local j = i + 1
+      while j <= n do
+        local cj = command:sub(j, j)
+        if cj == "$" and not utils.__IS_WINDOWS and command:sub(j + 1, j + 1) == "(" then
+          j = skip_command_substitution(command, j)
+        elseif cj == "`" and not utils.__IS_WINDOWS then
+          j = skip_backtick_substitution(command, j)
+        elseif utils.__IS_WINDOWS and cj == "\\" then
+          local k = j
+          while k <= n and command:sub(k, k) == "\\" do
+            k = k + 1
+          end
+          local nback = k - j
+          if command:sub(k, k) == '"' then
+            if nback % 2 == 1 then
+              j = k + 1
+            else
+              j = k
+              break
+            end
+          else
+            j = k
+          end
+        elseif cj == "\\" and not utils.__IS_WINDOWS then
+          j = j + 2
+        elseif cj == '"' then
+          break
+        else
+          j = j + 1
+        end
+      end
+      i = j + 1
+    elseif ch == "\\" and not utils.__IS_WINDOWS then
+      i = i + 2
+    elseif ch:match("%s") or ch == "<" or ch == ">" or ch == "&" or ch == "|"
+      or (ch == ";" and not utils.__IS_WINDOWS) then
+      return i
+    else
+      i = i + 1
+    end
+  end
+  return i
+end
+
+M.skip_shell_token = skip_shell_token
+
+---@param command string
+---@param i integer
+---@return boolean
+local function is_windows_var_start(command, i)
+  if not utils.__IS_WINDOWS or command:sub(i, i) ~= "%" then return false end
+  local close = command:find("%", i + 1, true)
+  if not close or close == i + 1 then return false end
+  local name = command:sub(i + 1, close - 1)
+  return not name:match("%s")
+end
+
+---Tokenize the first shell command segment for ripgrep option inspection.
+---@param command string
+---@return string[] tokens
+---@return boolean[] dynamics
+---@return integer[] ends
+---@return boolean[] assignments
+local function rg_command_tokens(command)
+  ---@type string[]
+  local tokens = {}
+  ---@type boolean[]
+  local dynamics = {}
+  ---@type integer[]
+  local ends = {}
+  ---@type boolean[]
+  local assignments = {}
+  local tok_start, tok_val, tok_end ---@type integer?, string?, integer?
+  local tok_dynamic = false
+  local tok_assign_possible = false
+  local tok_assign_name_len = 0
+  local tok_is_assignment = false
+  local function begin_token(pos)
+    if not tok_start then
+      tok_start, tok_val = pos, ""
+      tok_assign_possible = true
+      tok_assign_name_len = 0
+      tok_is_assignment = false
+    end
+  end
+  local function mark_nonplain()
+    if not tok_is_assignment then tok_assign_possible = false end
+  end
+  local function consume_plain_char(ch)
+    if tok_is_assignment or not tok_assign_possible then return end
+    if ch == "=" and tok_assign_name_len > 0 then
+      tok_is_assignment = true
+      return
+    end
+    if tok_assign_name_len == 0 then
+      if ch:match("^[A-Za-z_]$") then
+        tok_assign_name_len = 1
+      else
+        tok_assign_possible = false
+      end
+    elseif ch:match("^[A-Za-z0-9_]$") then
+      tok_assign_name_len = tok_assign_name_len + 1
+    else
+      tok_assign_possible = false
+    end
+  end
+  local function reset_token()
+    tok_start, tok_val, tok_end = nil, nil, nil
+    tok_dynamic = false
+    tok_assign_possible = false
+    tok_assign_name_len = 0
+    tok_is_assignment = false
+  end
+  local function end_token()
+    if tok_val ~= nil then
+      tokens[#tokens + 1] = tok_val
+      dynamics[#dynamics + 1] = tok_dynamic
+      ends[#ends + 1] = tok_end or tok_start or 0
+      assignments[#assignments + 1] = tok_is_assignment
+    end
+    reset_token()
+  end
+  local i, n = 1, #command
+  while i <= n do
+    local ch = command:sub(i, i)
+    if ch == "$" and not utils.__IS_WINDOWS and command:sub(i + 1, i + 1) == "(" then
+      begin_token(i)
+      mark_nonplain()
+      tok_dynamic = true
+      local j = skip_command_substitution(command, i)
+      tok_val = tok_val .. command:sub(i, j - 1)
+      i = j
+      tok_end = j - 1
+    elseif ch == "`" and not utils.__IS_WINDOWS then
+      begin_token(i)
+      mark_nonplain()
+      tok_dynamic = true
+      local j = skip_backtick_substitution(command, i)
+      tok_val = tok_val .. command:sub(i, j - 1)
+      i = j
+      tok_end = j - 1
+    elseif ch == "$" and not utils.__IS_WINDOWS then
+      begin_token(i)
+      mark_nonplain()
+      if command:sub(i + 1, i + 1):match("[%w_{?$*#!@%-]") then tok_dynamic = true end
+      tok_val = tok_val .. ch
+      i = i + 1
+      tok_end = i - 1
+    elseif ch == "^" and utils.__IS_WINDOWS and command:sub(i + 1, i + 1) == '"' then
+      begin_token(i)
+      mark_nonplain()
+      local j, val = M.windows_quoted(command, i)
+      tok_val = tok_val .. val
+      i = j
+      tok_end = j - 1
+    elseif ch == "'" and not utils.__IS_WINDOWS then
+      begin_token(i)
+      mark_nonplain()
+      local j = command:find("'", i + 1, true)
+      if j then
+        tok_val = tok_val .. command:sub(i + 1, j - 1)
+        i = j + 1
+        tok_end = j
+      else
+        tok_val = tok_val .. command:sub(i + 1)
+        i = n + 1
+        tok_end = n
+      end
+    elseif ch == '"' then
+      begin_token(i)
+      mark_nonplain()
+      local j, seg = i + 1, {}
+      while j <= n do
+        local cj = command:sub(j, j)
+        if utils.__IS_WINDOWS and cj == "\\" then
+          local k = j
+          while k <= n and command:sub(k, k) == "\\" do
+            k = k + 1
+          end
+          local nback = k - j
+          if command:sub(k, k) == '"' then
+            seg[#seg + 1] = string.rep("\\", math.floor(nback / 2))
+            if nback % 2 == 1 then
+              seg[#seg + 1] = '"'
+              j = k + 1
+            else
+              j = k
+              break
+            end
+          else
+            seg[#seg + 1] = string.rep("\\", nback)
+            j = k
+          end
+        elseif cj == "\\" and not utils.__IS_WINDOWS and command:sub(j + 1, j + 1) == "\n" then
+          j = j + 2
+        elseif cj == "\\" and j < n and command:sub(j + 1, j + 1):match('[\\"$`]') then
+          seg[#seg + 1] = command:sub(j + 1, j + 1)
+          j = j + 2
+        elseif cj == "$" and not utils.__IS_WINDOWS and command:sub(j + 1, j + 1) == "(" then
+          tok_dynamic = true
+          local k = skip_command_substitution(command, j)
+          seg[#seg + 1] = command:sub(j, k - 1)
+          j = k
+        elseif cj == "`" and not utils.__IS_WINDOWS then
+          tok_dynamic = true
+          local k = skip_backtick_substitution(command, j)
+          seg[#seg + 1] = command:sub(j, k - 1)
+          j = k
+        elseif cj == "$" and not utils.__IS_WINDOWS then
+          if command:sub(j + 1, j + 1):match("[%w_{?$*#!@%-]") then tok_dynamic = true end
+          seg[#seg + 1] = cj
+          j = j + 1
+        elseif cj == "%" and is_windows_var_start(command, j) then
+          tok_dynamic = true
+          seg[#seg + 1] = cj
+          j = j + 1
+        elseif cj == '"' then
+          break
+        else
+          seg[#seg + 1] = cj
+          j = j + 1
+        end
+      end
+      tok_val = tok_val .. table.concat(seg)
+      i = j + 1
+      tok_end = math.min(j, n)
+    elseif ch == "%" and is_windows_var_start(command, i) then
+      begin_token(i)
+      mark_nonplain()
+      tok_dynamic = true
+      tok_val = tok_val .. ch
+      i = i + 1
+      tok_end = i - 1
+    elseif ch == "\\" and not utils.__IS_WINDOWS and command:sub(i + 1, i + 1) == "\n" then
+      i = i + 2
+    elseif ch == "\\" and not utils.__IS_WINDOWS then
+      begin_token(i)
+      mark_nonplain()
+      if i < n then tok_val = tok_val .. command:sub(i + 1, i + 1) end
+      i = i + 2
+      tok_end = math.min(i - 1, n)
+    elseif ch == "^" and utils.__IS_WINDOWS then
+      begin_token(i)
+      mark_nonplain()
+      if i < n then
+        tok_val = tok_val .. command:sub(i + 1, i + 1)
+        i = i + 2
+      else
+        tok_val = tok_val .. ch
+        i = i + 1
+      end
+      tok_end = math.min(i - 1, n)
+    elseif ch == ">" or ch == "<" or (ch == "&" and command:sub(i + 1, i + 1) == ">") then
+      if tok_start then
+        if tok_val and tok_val:match("^%d+$") then
+          reset_token()
+        else
+          end_token()
+        end
+      end
+      while i <= n and command:sub(i, i):match("[<>&|]") do
+        i = i + 1
+      end
+      while i <= n and command:sub(i, i):match("[ \t]") do
+        i = i + 1
+      end
+      if i <= n then
+        local next_ch = command:sub(i, i)
+        if next_ch ~= "\n" and not next_ch:match("[;|&]") then
+          i = skip_shell_token(command, i)
+        end
+      end
+    elseif ch == "\n" or (ch == ";" and not utils.__IS_WINDOWS) or ch == "|" or ch == "&" then
+      end_token()
+      break
+    elseif ch == "#" and not tok_start and not utils.__IS_WINDOWS then
+      break
+    elseif ch == " " or ch == "\t" then
+      end_token()
+      i = i + 1
+    else
+      begin_token(i)
+      consume_plain_char(ch)
+      tok_val = tok_val .. ch
+      i = i + 1
+      tok_end = i - 1
+    end
+  end
+  end_token()
+  return tokens, dynamics, ends, assignments
+end
+
+---Return the index of the executable token, skipping leading environment assignments.
+---@param assignments boolean[]
+---@return integer?
+local function executable_token_index(assignments)
+  for i, is_assignment in ipairs(assignments) do
+    if not is_assignment then return i end
+  end
+end
+
+---@param command string
+---@return string
+function M.command_bin(command)
+  local tokens, _, _, assignments = rg_command_tokens(command)
+  local idx = executable_token_index(assignments)
+  if not idx then return "" end
+  return M.tail(assert(tokens[idx]))
+end
+
+---Return the end position of the executable shell token.
+---@param command string
+---@return integer?
+function M.command_bin_end(command)
+  local _, _, ends, assignments = rg_command_tokens(command)
+  local idx = executable_token_index(assignments)
+  if idx and ends[idx] then return ends[idx] end
+end
+
+---@param command string
+---@return boolean
+function M.is_rg_command(command)
+  return M.is_rg_bin(M.command_bin(command))
+end
+
+---Extract genuine rg separator flags, skipping option values and after `--`.
+---@param command string
+---@return boolean has_match
+---@return string? match_raw
+---@return boolean has_context
+---@return string? context_raw
+---@return boolean match_dynamic
+---@return boolean context_dynamic
+function M.rg_separator_values(command)
+  local tokens, dynamics = rg_command_tokens(command)
+  local has_match, has_context, match_raw, context_raw = false, false, nil, nil
+  local match_dynamic, context_dynamic = false, false
+  local i = 1
+  while i <= #tokens do
+    local tok = tokens[i]
+    if not tok or tok == "--" then break end
+    if tok == "--field-match-separator" then
+      has_match = true
+      if tokens[i + 1] then
+        match_raw = tokens[i + 1]
+        match_dynamic = dynamics[i + 1] == true
+        i = i + 1
+      end
+    elseif tok == "--field-context-separator" then
+      has_context = true
+      if tokens[i + 1] then
+        context_raw = tokens[i + 1]
+        context_dynamic = dynamics[i + 1] == true
+        i = i + 1
+      end
+    elseif tok:match("^%-%-field%-match%-separator=") then
+      has_match = true
+      match_raw = tok:match("^%-%-field%-match%-separator=(.*)$")
+      match_dynamic = dynamics[i] == true
+    elseif tok:match("^%-%-field%-context%-separator=") then
+      has_context = true
+      context_raw = tok:match("^%-%-field%-context%-separator=(.*)$")
+      context_dynamic = dynamics[i] == true
+    elseif rg_takes_arg(tok) then
+      i = i + 1
+    end
+    i = i + 1
+  end
+  return has_match, match_raw, has_context, context_raw, match_dynamic, context_dynamic
+end
+
+---@param str string
+---@param sep string
+---@return string[]
+local function split_plain(str, sep)
+  local parts = {}
+  local start = 1
+  while true do
+    local i = str:find(sep, start, true)
+    if not i then
+      parts[#parts + 1] = str:sub(start)
+      break
+    end
+    parts[#parts + 1] = str:sub(start, i - 1)
+    start = i + #sep
+  end
+  return parts
+end
+
 M.dot_byte = string_byte(".")
 M.colon_byte = string_byte(":")
 M.fslash_byte = string_byte("/")
@@ -400,27 +1121,125 @@ function M.entry_to_ctag(raw, opts)
   if cwd and not M.is_absolute(file) then file = M.join({ cwd, file }) end
   if opts.path_shorten then file = M.lengthen(file) end
   local line, tag = M.parse_ctag_excmd(excmd)
+  local sep = M.get_entry_separator(opts)
   return {
     path = file,
     ctag = tag,
     line = line or 0,
     col = 0,
-    stripped = string.format(
-      "%s:%s %s",
-      file,
-      line and line .. ":" or "",
-      -- remove ctag ^$ prefix/postfix so qflist can have ts highlights
-      utils.regex_strip_anchors(tag) or ""
-    ),
+    stripped = file .. sep
+      .. (line and (line .. sep) or "") .. " "
+      .. (utils.regex_strip_anchors(tag) or ""),
     debug = opts.debug and raw:match("^%[DEBUG]") and raw or nil,
   } ---@as fzf-lua.path.Entry
+end
+
+-- path seps behavior https://github.com/neovim/neovim/pull/37729
+-- luv use `\`, `nvim_buf_get_name` use `/` (on windows, by default)
+local buf_get_name = utils.__IS_WINDOWS
+  and function(buf) return (vim.api.nvim_buf_get_name(buf):gsub([[/]], [[\]])) end
+  or vim.api.nvim_buf_get_name
+
+---@param bname string
+---@param name string
+---@param tail string
+---@return boolean
+local function loaded_buffer_matches(bname, name, tail)
+  if M.equals(bname, name) then return true end
+  if tail and M.tail(bname) and M.equals(M.tail(bname), tail) then
+    local bp, np = M.parent(bname), M.parent(name)
+    if bp and np and M.equals(bp, np) then return true end
+    local rbp = bp and uv.fs_realpath(bp)
+    local rnp = np and uv.fs_realpath(np)
+    if rbp and rnp and M.equals(rbp, rnp) then return true end
+  end
+  return false
+end
+
+---@param name string
+---@param cwd? string
+---@param cache? { names?: string[] }
+---@return boolean
+local function path_exists_cwd(name, cwd, cache)
+  if not M.is_absolute(name) then
+    name = M.join({ (cwd and #cwd > 0) and cwd or utils.cwd(), name })
+  end
+  if uv.fs_stat(name) then return true end
+  local tail = M.tail(name)
+  if cache and cache.names then
+    for _, bname in ipairs(cache.names) do
+      if loaded_buffer_matches(bname, name, tail) then return true end
+    end
+    return false
+  end
+  local names = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(buf) then
+      local bname = buf_get_name(buf)
+      if bname and #bname > 0 then
+        if loaded_buffer_matches(bname, name, tail) then return true end
+        names[#names + 1] = bname
+      end
+    end
+  end
+  if cache then cache.names = names end
+  return false
+end
+
+---@param u string
+---@param cache? { names?: string[] }
+---@return boolean
+local function uri_exists(u, cache)
+  if not u:match("^file://") then return false end
+  local fname = u:sub(8)
+  if fname:match("^localhost/") then fname = fname:sub(10) end
+  if utils.__IS_WINDOWS and fname:match("^/%a:") then fname = fname:sub(2) end
+  return path_exists_cwd(fname, nil, cache)
 end
 
 ---@param entry string
 ---@param opts table
 ---@return fzf-lua.path.Entry
 function M.entry_to_location(entry, opts)
-  local uri, line0, col0 = entry:match("^(.*://.*):(%d+):(%d+):")
+  local sep = M.get_entry_separator(opts)
+  local configured ---@type { uri: string, line: string, col: string }?
+  if sep ~= ":" then
+    local pat = utils.lua_regex_escape(sep)
+    local u, l, c = entry:match("^(.-://.-)" .. pat .. "(%d+)" .. pat .. "(%d+)" .. pat)
+    if u then
+      configured = { uri = u, line = l or "", col = c or "" }
+    end
+  end
+  local first, existing ---@type { uri: string, line: string, col: string }?
+  local buffer_cache = {}
+  local pos = 1
+  while true do
+    local s, _, line, col = entry:find(":(%d+):(%d+):", pos)
+    if not s then break end
+    local u = entry:sub(1, s - 1)
+    if u:match("://") then
+      local cand = { uri = u, line = line or "", col = col or "" }
+      first = first or cand
+      if uri_exists(u, buffer_cache) then existing = cand end
+    end
+    pos = s + 1
+  end
+  local chosen
+  if configured then
+    if uri_exists(configured.uri, buffer_cache) then
+      chosen = configured
+    elseif existing then
+      chosen = existing
+    else
+      chosen = configured
+    end
+  else
+    chosen = existing or first
+  end
+  local uri, line0, col0
+  if chosen then
+    uri, line0, col0 = chosen.uri, chosen.line, chosen.col
+  end
   local line = utils.tointeger(line0) or 1
   local col = utils.tointeger(col0) or 1
   if opts.path_shorten and uri and uri:match("file://") then
@@ -452,11 +1271,34 @@ function M.is_uri(str)
   return str:match("^[%a%-]+://") ~= nil
 end
 
--- path seps behavior https://github.com/neovim/neovim/pull/37729
--- luv use `\`, `nvim_buf_get_name` use `/` (on windows, by default)
-local buf_get_name = utils.__IS_WINDOWS
-  and function(buf) return (vim.api.nvim_buf_get_name(buf):gsub([[/]], [[\]])) end
-  or vim.api.nvim_buf_get_name
+---@param s string
+---@param sep string
+---@param cwd? string
+---@return boolean
+local function has_entry_separator(s, sep, cwd)
+  local plain = utils.strip_ansi_coloring(s)
+  local sep_pat = utils.lua_regex_escape(sep)
+  local buffer_cache = {}
+  local pos = 1
+  while true do
+    local idx = plain:find(sep, pos, true)
+    if not idx then return false end
+    local rest = plain:sub(idx + #sep)
+    if rest:match("^%d+" .. sep_pat) or rest:match("^%d+$") then
+      local prefix = plain:sub(1, idx - 1)
+      if path_exists_cwd(prefix, cwd, buffer_cache) then return true end
+      local legacy_pos = 1
+      while true do
+        local st = prefix:find(":%d+:", legacy_pos)
+        if not st then break end
+        if path_exists_cwd(prefix:sub(1, st - 1), cwd, buffer_cache) then return false end
+        legacy_pos = st + 1
+      end
+      return true
+    end
+    pos = idx + 1
+  end
+end
 
 ---@param entry string
 ---@param opts fzf-lua.Config|{ }?
@@ -483,6 +1325,8 @@ function M.entry_to_file(entry, opts, force_uri)
   if opts._ctag then
     return M.entry_to_ctag(entry, opts)
   end
+  local sep = M.get_entry_separator(opts)
+  local sep_pat = utils.lua_regex_escape(sep)
   local stripped, idx = (function()
     -- Returns the first viable path:line?:col? + rest of line
     -- stripping until the last occurrence of utils.nbsp may err
@@ -491,7 +1335,8 @@ function M.entry_to_file(entry, opts, force_uri)
     local idx0 = 1
     for i = 1, #parts - 1 do
       local s = parts[i] ---@cast s string
-      if s:match(".-:%d+:") then
+      -- accept the active separator and legacy colon entries
+      if (sep ~= ":" and s:match(".-" .. sep_pat .. "%d+" .. sep_pat)) or s:match(".-:%d+:") then
         break
       end
       idx0 = idx0 + #s + #utils.nbsp
@@ -525,11 +1370,27 @@ function M.entry_to_file(entry, opts, force_uri)
     -- neovim's tagstack (see `:help gettagstack`)
     return M.entry_to_location(stripped, opts)
   end
-  local s = utils.strsplit(stripped, ":")
+  local use_sep = sep
+  local has_sep = sep ~= ":" and has_entry_separator(stripped, sep, opts.cwd or opts._cwd)
+  local use_legacy_split = not opts._filename_only
+  if opts._filename_only then
+    use_sep = "."
+  elseif sep ~= ":" and not has_sep then
+    if not stripped:match(":%d+") then
+      -- plain filename containing colons, not a legacy path:line entry
+      use_legacy_split = false
+      use_sep = "."
+    else
+      use_sep = ":"
+    end
+  elseif not has_sep then
+    use_sep = ":"
+  end
+  local s = use_legacy_split and split_plain(stripped, use_sep) or { stripped }
   if not s[1] then return {} end
-  if utils.__IS_WINDOWS and M.is_absolute(stripped) then
+  if use_legacy_split and use_sep == ":" and utils.__IS_WINDOWS and M.is_absolute(stripped) then
     -- adjust split for "C:\..."
-    s[1] = s[1] .. ":" .. s[2]
+    s[1] = s[1] .. ":" .. (s[2] or "")
     table.remove(s, 2)
   end
   local file, line, col
@@ -550,7 +1411,7 @@ function M.entry_to_file(entry, opts, force_uri)
   -- AND the match line:col+text would match an existing file.
   -- Probably not great for performance but this function only gets
   -- called within previews/actions so it's not that bad (#453)
-  if #s > 1 then
+  if use_legacy_split and use_sep == ":" and #s > 1 then
     local newfile = file
     for i = 2, #s do
       newfile = ("%s:%s"):format(tostring(newfile), s[i])
@@ -566,7 +1427,14 @@ function M.entry_to_file(entry, opts, force_uri)
   if bufnr then
     terminal = utils.is_term_buffer(bufnr)
     if terminal then
-      file, line = stripped:match("([^:]+):(%d+)")
+      if has_sep then
+        local parts = split_plain(stripped, sep)
+        file = parts[1] or file
+        line = parts[2] or line
+        col = parts[3] or 0
+      elseif use_legacy_split and use_sep == ":" then
+        file, line = stripped:match("([^:]+):(%d+)")
+      end
     end
   elseif file and #file > 0 then -- get bufnr from give path
     local buf = vim.fn.bufnr(file)
@@ -592,6 +1460,28 @@ function M.entry_to_file(entry, opts, force_uri)
     col      = utils.tointeger(col) or 0,
     debug    = opts.debug and entry:match("^%[DEBUG]") and entry or nil,
   }
+end
+
+---Extract the trailing text from a location entry in either separator format.
+---@param entry string?
+---@param opts? table
+---@return string
+function M.entry_to_text(entry, opts)
+  opts = opts and opts.__alt_opts or opts or {}
+  local sep = M.get_entry_separator(opts)
+  entry = utils.strip_ansi_coloring(entry or "")
+  if sep ~= ":" and has_entry_separator(entry, sep, opts.cwd or opts._cwd) then
+    local parts = split_plain(entry, sep)
+    if parts[2] and parts[2]:match("^%d+$") then
+      if #parts >= 4 and parts[3] and parts[3]:match("^%s*%d+%s*$") then
+        return table.concat(parts, sep, 4)
+      elseif #parts >= 3 then
+        return table.concat(parts, sep, 3)
+      end
+    end
+    return ""
+  end
+  return entry:match(":%d+:%d?%d?%d?%d?:?(.*)$") or ""
 end
 
 ---@overload fun(cmd: string, opts: table): string
@@ -690,7 +1580,7 @@ end
 
 ---@param str string
 ---@return fzf-lua.keymap.Entry
-function M.keymap_to_entry(str)
+function M.keymap_to_entry(str, opts)
   local valid_modes = {
     n = true,
     i = true,
@@ -711,8 +1601,9 @@ function M.keymap_to_entry(str)
       if source:match("vim/") and package.preload[source:gsub("%.lua$", ""):gsub("/", ".")] then
         source = vim.env.VIMRUNTIME .. "/lua/" .. source .. ".lua"
       end
+      local sep = M.get_entry_separator(opts)
       return {
-        stripped = source .. ":" .. info.linedefined,
+        stripped = source .. sep .. tostring(info.linedefined),
         path = source,
         line = info.linedefined,
       }
@@ -722,7 +1613,13 @@ function M.keymap_to_entry(str)
   local output = vim.split(vim.api.nvim_exec2(cmd, { output = true }).output, "\n")
   local file, lnum = (output[#output] or ""):match("Last set from (.-) line (%d+)")
   if file and lnum then
-    return { path = vim.fs.normalize(file), line = utils.tointeger(lnum) or 1 }
+    local sep = M.get_entry_separator(opts)
+    local source = vim.fs.normalize(file)
+    return {
+      stripped = source .. sep .. tostring(lnum),
+      path = source,
+      line = utils.tointeger(lnum) or 1,
+    }
   end
   -- if entry then return M.entry_to_file(entry, opts) end
   return { mode = mode, key = keymap, vmap = vim.inspect(vmap) }

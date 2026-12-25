@@ -92,6 +92,19 @@ It is not recommended to modify this value as this can have unintended consequen
 require("fzf-lua").setup({ nbsp = "\xc2\xa0" })
 ```
 
+#### setup.entry_separator
+
+Type: `string`, Default: `"\31:"`
+
+Separator used by fzf-lua entries between the file path, line, column and text
+fields (default is ASCII unit separator `0x1F` followed by `:`). This avoids
+ambiguity with colons in file names while keeping the visible `:` separator in
+the UI. Set it to `":"` to restore the legacy colon format (for example when
+using custom commands that emit `file:line:column:text` entries):
+```lua
+require("fzf-lua").setup({ entry_separator = ":" })
+```
+
 #### setup.winopts.preview.default
 
 Type: `string|function|object`, Default: `builtin`
