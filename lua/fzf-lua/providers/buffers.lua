@@ -179,7 +179,11 @@ local function gen_buffer_entry(opts, buf, max_bufnr, cwd, prefix)
     elseif opts.filename_only then
       return path.tail(bname)
     else
-      bname = make_entry.lcol({ filename = bname, lnum = buf.info.lnum }, opts):gsub(":$", "")
+      local sep = path.get_entry_separator(opts)
+      bname = make_entry.lcol({ filename = bname, lnum = buf.info.lnum }, opts)
+      if #bname >= #sep and bname:sub(-#sep) == sep then
+        bname = bname:sub(1, #bname - #sep)
+      end
       return make_entry.file(
         bname, vim.tbl_extend("force", opts, { cwd = cwd or opts.cwd or utils.cwd() })
       )
@@ -606,12 +610,14 @@ M.treesitter = function(opts)
               local node_text = ts.get_node_text(node.node, bufnr0)
               local node_kind = node.kind and utils.ansi_from_hl(kind2hl(node.kind), node.kind)
               local hls = opts.hls
-              local entry = string.format(
-                "[%s]%s%s:%s:%s\t\t[%s] %s", utils.ansi_codes[hls.buf_nr](tostring(bufnr0)),
-                utils.nbsp, utils.ansi_codes[hls.buf_name](bufname0),
-                utils.ansi_codes[hls.buf_linenr](tostring(lnum + 1)),
-                utils.ansi_codes[hls.path_colnr](tostring(col + 1)), node_kind or "", node_text
-              )
+              local sep = path.get_entry_separator(opts)
+              local entry = "[" .. utils.ansi_codes[hls.buf_nr](tostring(bufnr0))
+                .. "]" .. utils.nbsp
+                .. utils.ansi_codes[hls.buf_name](bufname0) .. sep
+                .. utils.ansi_codes[hls.buf_linenr](tostring(lnum + 1)) .. sep
+                .. utils.ansi_codes[hls.path_colnr](tostring(col + 1)) .. "\t\t["
+                .. (node_kind or "") .. "] "
+                .. node_text
               cb(entry, function(err)
                 coroutine.resume(co)
                 if err then cb(nil) end
@@ -718,13 +724,14 @@ M.spellcheck = function(opts)
                   [1]
                 if spell then
                   local hls = opts.hls
-                  cb(string.format(
-                    "[%s]%s%s:%s:%-26s\t\t%s", utils.ansi_codes[hls.buf_nr](tostring(bufnr0)),
-                    utils.nbsp, utils.ansi_codes[hls.buf_name](bufname0),
-                    utils.ansi_codes[hls.buf_linenr](tostring(lnum)),
-                    utils.ansi_codes[hls.path_colnr](tostring(assert(from) + (lead or 0))),
-                    trim(word)
-                  ), function(err)
+                  local sep = path.get_entry_separator(opts)
+                  cb("[" .. utils.ansi_codes[hls.buf_nr](tostring(bufnr0)) .. "]" .. utils.nbsp
+                    .. utils.ansi_codes[hls.buf_name](bufname0) .. sep
+                    .. utils.ansi_codes[hls.buf_linenr](tostring(lnum)) .. sep
+                    .. string.format(
+                      "%-26s",
+                      utils.ansi_codes[hls.path_colnr](tostring(assert(from) + (lead or 0)))
+                    ) .. "\t\t" .. trim(word), function(err)
                     -- coroutine.resume(co)
                     if err then cb(nil) end
                   end)

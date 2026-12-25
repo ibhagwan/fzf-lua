@@ -93,6 +93,12 @@ if _G._fzf_lua_is_headless then
 
   _config.globals.nbsp = load_config_section("globals.nbsp", "string")
   if _config.globals.nbsp then utils.nbsp = _config.globals.nbsp end
+  _config.globals.entry_separator = load_config_section("globals.entry_separator", "string")
+  if type(_config.globals.entry_separator) == "string" and #_config.globals.entry_separator > 0 then
+    path.entry_separator = _config.globals.entry_separator
+  else
+    path.entry_separator = path.DEFAULT_ENTRY_SEPARATOR
+  end
 
   config = _config
 
@@ -230,6 +236,11 @@ M.lgrep = function(s, opts)
   elseif opts.silent_fail ~= false then
     cmd0 = cmd0 .. " || " .. FzfLua.utils.shell_nop()
   end
+  if type(cmd0) == "string" then
+    local bin = path.command_bin(cmd0)
+    opts._live_input_sep = (not path.is_rg_bin(bin) and bin ~= ""
+      and bin ~= "true" and bin ~= "break") and ":" or nil
+  end
   if _G._fzf_lua_is_headless or not FzfLua.core.can_transform(opts) then
     return cmd0
   else
@@ -258,12 +269,283 @@ local glob_filter = function(paths, globs)
   end, paths)
 end
 
+---@param sep string
+---@return string
+local function rg_sep_arg(sep)
+  local out = {}
+  for i = 1, #sep do
+    local b = sep:byte(i)
+    if b < 32 or b == 127 then
+      out[#out + 1] = string.format("\\x%02x", b)
+    elseif b == 92 then
+      out[#out + 1] = "\\\\"
+    else
+      out[#out + 1] = sep:sub(i, i)
+    end
+  end
+  return table.concat(out)
+end
+
+---@param command string
+---@param sep string
+---@param has_match boolean
+---@param has_context boolean
+---@return string
+local function add_rg_separator_flags(command, sep, has_match, has_context)
+  if sep == ":" then return command end
+  if not path.is_rg_command(command) then return command end
+  local flags = {}
+  if not has_match then
+    flags[#flags + 1] = "--field-match-separator " .. libuv.shellescape(rg_sep_arg(sep))
+  end
+  if not has_context then
+    flags[#flags + 1] = "--field-context-separator " .. libuv.shellescape(rg_sep_arg(sep))
+  end
+  if #flags == 0 then return command end
+  local after = path.command_bin_end(command)
+  if not after then return command end
+  return command:sub(1, after) .. " " .. table.concat(flags, " ") .. command:sub(after + 1)
+end
+
+---Find the insertion point before an unquoted option terminator or shell boundary.
+---@param command string
+---@return integer?
+local function rg_insert_pos(command)
+  local i, n = 1, #command
+  local tok_start, tok_val ---@type integer?, string?
+  local expect_arg = false
+  local function end_token()
+    local tok, start = tok_val, tok_start
+    tok_start, tok_val = nil, nil
+    if not tok then return nil end
+    if expect_arg then
+      expect_arg = false
+      return nil
+    end
+    if tok == "--" then return start end
+    expect_arg = path.rg_takes_arg(tok)
+    return nil
+  end
+  while i <= n do
+    local ch = command:sub(i, i)
+    if ch == "$" and not utils.__IS_WINDOWS and command:sub(i + 1, i + 1) == "(" then
+      if not tok_start then
+        tok_start, tok_val = i, ""
+      end
+      local j = path.skip_command_substitution(command, i)
+      tok_val = tok_val .. command:sub(i, j - 1)
+      i = j
+    elseif ch == "`" and not utils.__IS_WINDOWS then
+      if not tok_start then
+        tok_start, tok_val = i, ""
+      end
+      local j = path.skip_backtick_substitution(command, i)
+      tok_val = tok_val .. command:sub(i, j - 1)
+      i = j
+    elseif ch == "'" and not utils.__IS_WINDOWS then
+      if not tok_start then
+        tok_start, tok_val = i, ""
+      end
+      local j = command:find("'", i + 1, true)
+      if j then
+        tok_val = tok_val .. command:sub(i + 1, j - 1)
+        i = j + 1
+      else
+        tok_val = tok_val .. command:sub(i + 1)
+        i = n + 1
+      end
+    elseif ch == '"' then
+      if not tok_start then
+        tok_start, tok_val = i, ""
+      end
+      local j, seg = i + 1, {}
+      while j <= n do
+        local cj = command:sub(j, j)
+        if utils.__IS_WINDOWS and cj == "\\" then
+          local k = j
+          while k <= n and command:sub(k, k) == "\\" do
+            k = k + 1
+          end
+          local nback = k - j
+          if command:sub(k, k) == '"' then
+            seg[#seg + 1] = string.rep("\\", math.floor(nback / 2))
+            if nback % 2 == 1 then
+              seg[#seg + 1] = '"'
+              j = k + 1
+            else
+              j = k
+              break
+            end
+          else
+            seg[#seg + 1] = string.rep("\\", nback)
+            j = k
+          end
+        elseif cj == "\\" and not utils.__IS_WINDOWS and command:sub(j + 1, j + 1) == "\n" then
+          j = j + 2
+        elseif cj == "\\" and j < n and command:sub(j + 1, j + 1):match('[\\"$`]') then
+          seg[#seg + 1] = command:sub(j + 1, j + 1)
+          j = j + 2
+        elseif cj == "$" and not utils.__IS_WINDOWS and command:sub(j + 1, j + 1) == "(" then
+          local k = path.skip_command_substitution(command, j)
+          seg[#seg + 1] = command:sub(j, k - 1)
+          j = k
+        elseif cj == "`" and not utils.__IS_WINDOWS then
+          local k = path.skip_backtick_substitution(command, j)
+          seg[#seg + 1] = command:sub(j, k - 1)
+          j = k
+        elseif cj == '"' then
+          break
+        else
+          seg[#seg + 1] = cj
+          j = j + 1
+        end
+      end
+      tok_val = tok_val .. table.concat(seg)
+      i = j + 1
+    elseif ch == "\\" and not utils.__IS_WINDOWS and command:sub(i + 1, i + 1) == "\n" then
+      i = i + 2
+    elseif ch == "\\" and not utils.__IS_WINDOWS then
+      if not tok_start then
+        tok_start, tok_val = i, ""
+      end
+      if i < n then tok_val = tok_val .. command:sub(i + 1, i + 1) end
+      i = i + 2
+    elseif ch == "^" and utils.__IS_WINDOWS and command:sub(i + 1, i + 1) == '"' then
+      if not tok_start then
+        tok_start, tok_val = i, ""
+      end
+      local j, val = path.windows_quoted(command, i)
+      tok_val = tok_val .. val
+      i = j
+    elseif ch == "^" and utils.__IS_WINDOWS then
+      if not tok_start then
+        tok_start, tok_val = i, ""
+      end
+      if i < n then
+        tok_val = tok_val .. command:sub(i + 1, i + 1)
+        i = i + 2
+      else
+        tok_val = tok_val .. ch
+        i = i + 1
+      end
+    elseif ch:match("%s") then
+      local p = end_token()
+      if p then return p end
+      if ch == "\n" then return i end
+      i = i + 1
+    elseif ch == ">" or ch == "<" or (ch == "&" and command:sub(i + 1, i + 1) == ">") then
+      if tok_start then
+        if tok_val and tok_val:match("^%d+$") then
+          tok_start, tok_val = nil, nil
+        else
+          local p = end_token()
+          if p then return p end
+        end
+      end
+      while i <= n and command:sub(i, i):match("[<>&|]") do
+        i = i + 1
+      end
+      while i <= n and command:sub(i, i):match("[ \t]") do
+        i = i + 1
+      end
+      if i <= n then
+        local next_ch = command:sub(i, i)
+        if next_ch ~= "\n" and not next_ch:match("[;|&]") then
+          i = path.skip_shell_token(command, i)
+        end
+      end
+    elseif ch == "|" or ch == "&" or (ch == ";" and not utils.__IS_WINDOWS) then
+      local p = end_token()
+      return p or i
+    elseif ch == "#" and not tok_start and not utils.__IS_WINDOWS then
+      -- unquoted POSIX comment at a token boundary: keep overrides before it
+      return i
+    else
+      if not tok_start then
+        tok_start, tok_val = i, ""
+      end
+      tok_val = tok_val .. ch
+      i = i + 1
+    end
+  end
+  local p = end_token()
+  if p then return p end
+  return nil
+end
+
+---Insert rg separator flags before a pipeline boundary and option terminator.
+---@param command string
+---@param args string
+---@return string
+local function append_rg_args(command, args)
+  local pos = rg_insert_pos(command)
+  if not pos then return command .. " " .. args end
+  local before, after = command:sub(1, pos - 1), command:sub(pos)
+  if before ~= "" and not before:match("%s$") then before = before .. " " end
+  return before .. args .. " " .. after
+end
+
+---@param raw string?
+---@return string?
+local function decoded_rg_sep(raw)
+  if not raw then return nil end
+  local value = path.decode_rg_separator(raw)
+  if #value == 0 or value:find("\0", 1, true) then return nil end
+  return value
+end
+
+---Reconcile genuine separator flags with the active picker separator.
+---@param command string
+---@param sep string
+---@param has_match boolean
+---@param match_raw string?
+---@param has_context boolean
+---@param context_raw string?
+---@return string
+local function reconcile_rg_separators(
+  command, sep, has_match, match_raw, has_context, context_raw, match_dynamic, context_dynamic
+)
+  if not path.is_rg_command(command) then return command end
+  local match_val = decoded_rg_sep(match_raw)
+  local context_val = decoded_rg_sep(context_raw)
+  local match_conflict = has_match and (match_dynamic or match_val ~= sep)
+  local context_conflict = has_context and (context_dynamic or context_val ~= sep)
+  if match_conflict or context_conflict then
+    local flags = {}
+    if match_conflict or (not has_match and sep ~= ":") then
+      flags[#flags + 1] = "--field-match-separator " .. libuv.shellescape(rg_sep_arg(sep))
+    end
+    if context_conflict or (not has_context and sep ~= ":") then
+      flags[#flags + 1] = "--field-context-separator " .. libuv.shellescape(rg_sep_arg(sep))
+    end
+    if #flags > 0 then return append_rg_args(command, table.concat(flags, " ")) end
+    return command
+  end
+  return add_rg_separator_flags(command, sep, has_match, has_context)
+end
+
+---Update the picker separator when a custom command forces the legacy format.
+---@param opts table
+---@param sep string
+local function set_picker_separator(opts, sep)
+  local old = path.get_entry_separator(opts)
+  if old == sep then return end
+  opts.entry_separator = sep
+  if type(opts.fzf_opts) == "table" then
+    local old_delim = path.entry_delimiter(old)
+    if opts.fzf_opts["--delimiter"] == old_delim then
+      opts.fzf_opts["--delimiter"] = path.entry_delimiter(sep)
+    end
+  end
+end
+
 ---@param opts table
 ---@param search_query? string
 ---@param no_esc? boolean|number
 ---@return string?
 M.get_grep_cmd = function(opts, search_query, no_esc)
   opts = _G._fzf_lua_is_headless and setmetatable(vim.deepcopy(opts), { __index = opts2 }) or opts
+  local live_query = opts.is_live and not opts.__live_launch
   if opts.raw_cmd and #opts.raw_cmd > 0 then
     return opts.raw_cmd
   end
@@ -296,6 +578,11 @@ M.get_grep_cmd = function(opts, search_query, no_esc)
   -- TODO: both `get_grep_cmd` and `get_files_cmd` need to
   -- be reworked into a table of arguments
   opts._cmd = command
+  -- Capture user/config flags before search query/paths/filter are appended so a
+  -- query literal like "--field-match-separator" is not mistaken for an option.
+  local has_field_match_sep, field_match_raw, has_field_context_sep, field_context_raw, field_match_dynamic, field_context_dynamic = path.rg_separator_values(
+    command
+  )
 
   if opts.rg_glob and not command:match("^rg") then
     if not tonumber(opts.rg_glob) and not opts.silent then
@@ -309,8 +596,58 @@ M.get_grep_cmd = function(opts, search_query, no_esc)
   if opts.fn_transform_cmd then
     local new_cmd, new_query = opts.fn_transform_cmd(search_query, command, opts)
     if new_cmd then
+      if live_query then opts._live_input_sep = nil end
       opts.no_esc = true
       opts.search = new_query
+      if type(new_cmd) == "string" and not opts._ctags_file then
+        local sep = path.get_entry_separator(opts)
+        local bin = path.command_bin(new_cmd)
+        if path.is_rg_bin(bin) then
+          local has_match, match_raw, has_context, context_raw, match_dynamic, context_dynamic = path.rg_separator_values(
+            new_cmd
+          )
+          if live_query then
+            -- Live pickers share the separator and fzf delimiter fixed at
+            -- launch; override query-dependent transform flags so the emitted
+            -- format agrees with both consumers.
+            opts._live_input_sep = nil
+            local match_val, context_val = decoded_rg_sep(match_raw), decoded_rg_sep(context_raw)
+            local flags = {}
+            if sep == ":" then
+              if match_raw and (match_dynamic or match_val ~= ":") then
+                flags[#flags + 1] = "--field-match-separator " .. libuv.shellescape(rg_sep_arg(sep))
+              end
+              if context_raw and (context_dynamic or context_val ~= ":") then
+                flags[#flags + 1] = "--field-context-separator "
+                  .. libuv.shellescape(rg_sep_arg(sep))
+              end
+            else
+              if match_dynamic or match_val ~= sep then
+                flags[#flags + 1] = "--field-match-separator " .. libuv.shellescape(rg_sep_arg(sep))
+              end
+              if context_dynamic or context_val ~= sep then
+                flags[#flags + 1] = "--field-context-separator "
+                  .. libuv.shellescape(rg_sep_arg(sep))
+              end
+            end
+            if #flags > 0 then new_cmd = append_rg_args(new_cmd, table.concat(flags, " ")) end
+          else
+            local match_val = decoded_rg_sep(match_raw)
+            if match_val and not match_dynamic then sep = match_val end
+            set_picker_separator(opts, sep)
+            new_cmd = reconcile_rg_separators(
+              new_cmd, sep, has_match, match_raw, has_context, context_raw, match_dynamic,
+              context_dynamic
+            )
+          end
+        elseif bin ~= "" then
+          if live_query then
+            opts._live_input_sep = ":"
+          else
+            set_picker_separator(opts, ":")
+          end
+        end
+      end
       return new_cmd
     end
   elseif opts.rg_glob then
@@ -376,7 +713,7 @@ M.get_grep_cmd = function(opts, search_query, no_esc)
     -- Auto add `--line-number` for grep and `--line-number --column` for rg
     -- NOTE: although rg's `--column` implies `--line-number` we still add
     -- `--line-number` since we remove `--column` when search regex is empty
-    local bin = path.tail(command:match("[^%s]+"))
+    local bin = path.command_bin(command)
     local bin2flags = {
       grep = { { "--line-number", "-n" }, { "--recursive", "-r" } },
       rg = { { "--line-number", "-n" }, { "--column" } },
@@ -432,7 +769,23 @@ M.get_grep_cmd = function(opts, search_query, no_esc)
   if opts.filter and #opts.filter > 0 then
     command = ("%s | %s"):format(command, opts.filter)
   end
+
+  -- Ensure ripgrep emits the configured entry separator. GNU grep and custom
+  -- commands keep their legacy colon format (handled by the per-picker
+  -- entry_separator in providers/grep.lua).
+  if not opts._ctags_file then
+    local sep = path.get_entry_separator(opts)
+    command = reconcile_rg_separators(
+      command, sep, has_field_match_sep, field_match_raw, has_field_context_sep, field_context_raw,
+      field_match_dynamic, field_context_dynamic
+    )
+  end
   command = M.fix_windows_cmd(command)
+  if live_query then
+    local bin = path.command_bin(command)
+    opts._live_input_sep = (not path.is_rg_bin(bin) and bin ~= ""
+      and bin ~= "true" and bin ~= "break") and ":" or nil
+  end
 
   return command
 end
@@ -558,16 +911,130 @@ M.lcol = function(entry, opts)
     and opts.hls.path_linenr
     or "green"
   local filename = entry.filename or vim.api.nvim_buf_get_name(entry.bufnr)
-  return string.format(
-    "%s:%s%s%s",
-    -- uncomment to test URIs
-    -- "file://" .. filename,
-    filename, -- utils.ansi_codes.magenta(filename),
-    tonumber(entry.lnum) == nil and "" or (utils.ansi_codes[hl_linenr](tostring(entry.lnum)) .. ":"),
-    tonumber(entry.col) == nil and "" or (utils.ansi_codes[hl_colnr](tostring(entry.col)) .. ":"),
-    type(entry.text) ~= "string" and ""
-      or (" " .. (opts and opts.trim_entry and vim.trim(entry.text) or entry.text))
-  )
+  local sep = path.get_entry_separator(opts)
+  return filename .. sep
+    .. (tonumber(entry.lnum) == nil and ""
+      or (utils.ansi_codes[hl_linenr](tostring(entry.lnum)) .. sep))
+    .. (tonumber(entry.col) == nil and ""
+      or (utils.ansi_codes[hl_colnr](tostring(entry.col)) .. sep))
+    .. (type(entry.text) ~= "string" and ""
+      or (" " .. (opts and opts.trim_entry and vim.trim(entry.text) or entry.text)))
+end
+
+---@param raw string
+---@param plain string
+---@return integer[]?
+local function ansi_plain_map(raw, plain)
+  local map = {}
+  local i, n = 1, #raw
+  while i <= n do
+    if raw:sub(i, i) == "\27" then
+      local j = raw:find("[A-Za-z]", i + 1)
+      i = j and j + 1 or i + 1
+    else
+      map[#map + 1] = i
+      i = i + 1
+    end
+  end
+  if #map ~= #plain then return nil end
+  return map
+end
+
+---@param str string
+---@param positions integer[]
+---@param sep string
+---@return string
+local function replace_chars(str, positions, sep)
+  local out, last = {}, 1
+  for _, pos in ipairs(positions) do
+    out[#out + 1] = str:sub(last, pos - 1)
+    out[#out + 1] = sep
+    last = pos + 1
+  end
+  out[#out + 1] = str:sub(last)
+  return table.concat(out)
+end
+
+---Normalize legacy colon location entries emitted by non-rg live commands.
+---@param x string
+---@param sep string
+---@param cwd? string
+---@return string
+local function normalize_live_colon_entry(x, sep, cwd)
+  local plain = utils.strip_ansi_coloring(x)
+  ---@type table<integer, integer>
+  local colons = {}
+  local pos = 1
+  while true do
+    local i = plain:find(":", pos, true)
+    if not i then break end
+    colons[#colons + 1] = i
+    pos = i + 1
+  end
+  if #colons < 2 then return x end
+  local existing_idx, fallback_idx
+  for i = 1, #colons - 1 do
+    local ci, cj = colons[i], colons[i + 1]
+    local line = plain:sub(ci + 1, cj - 1)
+    if line:match("^%d+$") then
+      fallback_idx = fallback_idx or i
+      local prefix = plain:sub(1, ci - 1)
+      if cwd and #cwd > 0 and not path.is_absolute(prefix) then
+        prefix = path.join({ cwd, prefix })
+      end
+      if uv.fs_stat(prefix) then existing_idx = i end
+    end
+  end
+  local boundary = existing_idx or fallback_idx
+  if not boundary then return x end
+  local c1, c2 = colons[boundary], colons[boundary + 1]
+  if not c1 or not c2 then return x end
+  ---@type integer[]
+  local positions = { c1, c2 }
+  local c3 = colons[boundary + 2]
+  if c3 and plain:sub(c2 + 1, c3 - 1):match("^%d+$") then positions[#positions + 1] = c3 end
+  local map = ansi_plain_map(x, plain)
+  if not map then return replace_chars(plain, positions, sep) end
+  ---@type integer[]
+  local raw_positions = {}
+  for i, p in ipairs(positions) do
+    raw_positions[i] = assert(map[p])
+  end
+  return replace_chars(x, raw_positions, sep)
+end
+
+---@param name string
+---@param cwd? string
+---@return boolean
+local function path_exists_with_cwd(name, cwd)
+  if cwd and #cwd > 0 and not path.is_absolute(name) then
+    name = path.join({ cwd, name })
+  end
+  return uv.fs_stat(name) ~= nil
+end
+
+---@param x string
+---@param sep string
+---@param cwd? string
+---@return boolean
+local function has_formatted_location(x, sep, cwd)
+  local plain = utils.strip_ansi_coloring(x)
+  local sep_idx = plain:find(sep, 1, true)
+  if not sep_idx then return false end
+  local rest = plain:sub(sep_idx + #sep)
+  if not rest:match("^%d+" .. utils.lua_regex_escape(sep)) then return false end
+  local prefix = plain:sub(1, sep_idx - 1)
+  if path_exists_with_cwd(prefix, cwd) then return true end
+  -- test every `:digits:` boundary as a legacy filename candidate
+  local pos = 1
+  while true do
+    local st = prefix:find(":%d+:", pos)
+    if not st then break end
+    if path_exists_with_cwd(prefix:sub(1, st - 1), cwd) then return false end
+    pos = st + 1
+  end
+  -- preserve already-formatted entries even when their file disappeared
+  return true
 end
 
 ---@param x string
@@ -577,20 +1044,25 @@ M.file = function(x, opts)
   opts = opts or {}
   local ret = {}
   local icon, hl
-  local colon_start_idx = 1
+  local sep = path.get_entry_separator(opts)
+  local cwd = opts.cwd or opts._cwd
+  if opts._live_input_sep == ":" and sep ~= ":" and not has_formatted_location(x, sep, cwd) then
+    x = normalize_live_colon_entry(x, sep, cwd)
+  end
+  local sep_idx = 1
   if utils.__IS_WINDOWS then
     if string.byte(x, #x) == 13 then
       -- strip ^M added by the "dir /s/b" command
       x = x:sub(1, #x - 1)
     end
-    if path.is_absolute(x) then
+    if sep == ":" and path.is_absolute(x) then
       -- ignore the first colon in the drive spec, e.g c:\
-      colon_start_idx = 3
+      sep_idx = 3
     end
   end
-  local colon_idx = x:find(":", colon_start_idx, true) or 0
-  local file_part = colon_idx > 1 and x:sub(1, colon_idx - 1) or x
-  local rest_of_line = colon_idx > 1 and x:sub(colon_idx) or nil
+  local delimiter_idx = x:find(sep, sep_idx, true) or 0
+  local file_part = delimiter_idx > 1 and x:sub(1, delimiter_idx - 1) or x
+  local rest_of_line = delimiter_idx > 1 and x:sub(delimiter_idx) or nil
   -- strip ansi coloring from path so we can use filters
   -- otherwise the ANSI escape sequence will get in the way
   -- TODO: we only support path modification without ANSI
@@ -700,11 +1172,14 @@ M.file = function(x, opts)
   -- multiline is only enabled with grep-like output PATH:LINE:COL:
   if opts.multiline and rest_of_line then
     opts.multiline = tonumber(opts.multiline) or 1
-    -- Sould match both colored and non colored versions of
+    -- Should match both colored and non colored versions of
     -- PATH:LINE:TEXT and PATH:LINE:COL:TEXT
     local ansi_num = "[%[%d;m]"
-    local filespec = rest_of_line:match(string.format("^:%s-:%s-:", ansi_num, ansi_num))
-      or rest_of_line:match(string.format("^:%s-:", ansi_num))
+    local sep_pat = utils.lua_regex_escape(sep)
+    local filespec = rest_of_line:match(
+      "^" .. sep_pat .. ansi_num .. "-" .. sep_pat .. ansi_num .. "-" .. sep_pat
+    )
+      or rest_of_line:match("^" .. sep_pat .. ansi_num .. "-" .. sep_pat)
     if filespec then
       rest_of_line = filespec .. "\n" .. string.rep(" ", 4) .. rest_of_line:sub(#filespec + 1)
     end
@@ -799,7 +1274,8 @@ M.git_hunk = function(x, opts)
       -- Process only lines that start with + or -
       local byte = string.byte(l, 1)
       if byte == 43 or byte == 45 then
-        entry = string.format("%s:%d:%s", M.file(S.filename, opts), S.line, x)
+        local sep = path.get_entry_separator(opts)
+        entry = M.file(S.filename, opts) .. sep .. tostring(S.line) .. sep .. x
       elseif byte == 64 then
         -- Extract line number
         S.line = tonumber(l:match("^@@ %-%d+,%d+ %+(%d+),%d+ @@"))

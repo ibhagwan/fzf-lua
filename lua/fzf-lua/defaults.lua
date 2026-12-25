@@ -136,6 +136,7 @@ local FZF_POS = utils._if_win_normalize_vars("$FZF_POS")
 ---missing fields are injected later, not sure how to tell luals about it
 ---@class fzf-lua.config.Defaults: fzf-lua.config.Base, { }
 ---@field nbsp string Special invisible unicode character used as text delimiter.
+---@field entry_separator string Separator between file path, line, column and text fields.
 ---@field winopts fzf-lua.config.Winopts Window options.
 ---@field keymap fzf-lua.config.Keymap Keymaps for builtin and fzf commands.
 ---@field actions table<string, fzf-lua.config.Actions> Actions to execute on selected items.
@@ -146,9 +147,20 @@ local FZF_POS = utils._if_win_normalize_vars("$FZF_POS")
 ---@field dir_icon string Directory icon to display in front of directory entries.
 ---@field __HLS fzf-lua.config.HLS Highlight group configuration.
 ---@field [string] any
+---@param combine? fun(delim: string, sep: string): string
+---@return fun(opts: table): string
+local function entry_delimiter(combine)
+  return function(opts)
+    local sep = path.get_entry_separator(opts)
+    local delim = path.entry_delimiter(sep)
+    return combine and combine(delim, sep) or delim
+  end
+end
+
 M.defaults = {
-  nbsp    = utils.nbsp,
-  winopts = {
+  nbsp            = utils.nbsp,
+  entry_separator = path.entry_separator,
+  winopts         = {
     height     = 0.85,
     width      = 0.80,
     row        = 0.35,
@@ -446,24 +458,54 @@ M.defaults = {
             end
           ]]):format(hl_dir or "", hl_file or "", v2, v2)
         end,
-        from = function(s, _)
+        from = function(s, opts)
           s = s:gsub("\xc2\xa0     .*$", "") -- gsub v2 postfix
           local parts = utils.strsplit(s, utils.nbsp)
           local last = parts[#parts]
           ---@cast last -?
-          -- Lines from grep, lsp, tags are formatted <file>:<line>:<col>:<text>
-          -- the pattern below makes sure tab doesn't come from the line text
-          local filename, rest = last:match("^([^:]-)\t(.+)$")
-          if filename and rest then
-            local parent
-            if utils.__IS_WINDOWS and path.is_absolute(rest) then
-              parent = rest:sub(1, 2) .. (#rest > 2 and rest:sub(3):match("^[^:]+") or "")
+          -- Lines from grep, lsp, tags are formatted
+          -- <file><sep><line><sep><col><sep><text>
+          local sep = path.get_entry_separator(opts)
+          local filename, rest
+          if sep ~= ":" then
+            local sep_idx = last:find(sep, 1, true)
+            local tab_idx = last:find("\t", 1, true)
+            if sep_idx then
+              -- only accept the formatting tab before the first location
+              -- separator; tabs in grep text come after it
+              if tab_idx and tab_idx < sep_idx then
+                filename, rest = last:sub(1, tab_idx - 1), last:sub(tab_idx + 1)
+              end
             else
-              parent = rest:match("^[^:]+")
+              -- plain filename_first entries without location data
+              filename, rest = last:match("^(.-)\t(.+)$")
+            end
+          else
+            filename, rest = last:match("^([^:]-)\t(.+)$")
+          end
+          if filename and rest then
+            local parent, suffix
+            if sep ~= ":" then
+              if rest:find(sep, 1, true) then
+                local idx = assert(rest:find(sep, 1, true)) ---@cast idx integer
+                parent = rest:sub(1, idx - 1)
+                suffix = rest:sub(idx)
+              else
+                parent = rest
+                suffix = ""
+              end
+            else
+              -- legacy colon entry (preserve Windows drive handling)
+              if utils.__IS_WINDOWS and path.is_absolute(rest) then
+                parent = rest:sub(1, 2) .. (#rest > 2 and rest:sub(3):match("^[^:]+") or "")
+              else
+                parent = rest:match("^[^:]+") or rest
+              end
+              suffix = rest:sub(#parent + 1)
             end
             local fullpath = path.join({ parent, filename })
             -- overwrite last part with restored fullpath + rest of line
-            parts[#parts] = fullpath .. rest:sub(#parent + 1)
+            parts[#parts] = fullpath .. suffix
             return table.concat(parts, utils.nbsp)
           else
             return s
@@ -674,9 +716,11 @@ M.defaults.git = {
   status = {
     -- override `color.status=always`, technically not required
     -- since we now also call `utils.strip_ansi_coloring` (#706)
-    cmd               = "git -c color.status=false --no-optional-locks status --porcelain=v1 -u",
-    previewer         = "git_diff",
-    multiprocess      = true, ---@type integer|boolean
+    cmd          = "git -c color.status=false --no-optional-locks status --porcelain=v1 -u",
+    previewer    = "git_diff",
+    multiprocess = true, ---@type integer|boolean
+    -- bare paths only: keep colon-numeric names of deleted files intact
+    _filename_only    = true,
     fn_transform      = [[return require("fzf-lua.make_entry").git_status]],
     fn_preprocess     = [[return require("fzf-lua.make_entry").preprocess]],
     file_icons        = 1, ---@type integer|boolean
@@ -761,7 +805,7 @@ M.defaults.git = {
     color_icons       = true,
     fzf_opts          = {
       ["--multi"] = true,
-      ["--delimiter"] = ":",
+      ["--delimiter"] = entry_delimiter(),
       ["--nth"] = "3..",
     },
     line_field_index  = "{2}",
@@ -984,22 +1028,42 @@ M.defaults.jj = {
 ---@field glob_separator? string
 ---@field __resume_set? function
 ---@field __resume_get? function
+---@param opts table
+---@return string
+local function grep_entry_separator(opts)
+  if opts.raw_cmd then return ":" end
+  local cmd = opts.cmd
+  if type(cmd) ~= "string" or #cmd == 0 then
+    if vim.fn.executable("rg") ~= 1 then return ":" end
+    cmd = "rg " .. tostring(opts.rg_opts or "")
+  end
+  local bin = path.command_bin(cmd)
+  if not path.is_rg_bin(bin) then return ":" end
+  local has_match, match_raw, _, _, match_dynamic = path.rg_separator_values(cmd)
+  if has_match and match_raw and not match_dynamic then
+    local value = path.decode_rg_separator(match_raw)
+    if #value > 0 and not value:find("\0", 1, true) then return value end
+  end
+  return path.entry_separator
+end
+
 M.defaults.grep = {
-  previewer    = M._default_previewer_fn,
-  input_prompt = "Grep For> ",
-  multiprocess = 1, ---@type integer|boolean
-  _type        = "file",
-  file_icons   = 1, ---@type integer|boolean
-  color_icons  = true,
-  git_icons    = false,
-  fzf_opts     = { ["--multi"] = true },
-  grep_opts    = GREP_PERL_REGEXP
+  previewer       = M._default_previewer_fn,
+  input_prompt    = "Grep For> ",
+  multiprocess    = 1, ---@type integer|boolean
+  _type           = "file",
+  file_icons      = 1, ---@type integer|boolean
+  color_icons     = true,
+  git_icons       = false,
+  fzf_opts        = { ["--multi"] = true },
+  entry_separator = grep_entry_separator,
+  grep_opts       = GREP_PERL_REGEXP
     .. " --binary-files=without-match --line-number --recursive --color=always -e",
-  rg_opts      = "--column --line-number --no-heading --color=always --smart-case "
+  rg_opts         = "--column --line-number --no-heading --color=always --smart-case "
     .. "--max-columns=4096 -e",
-  rg_glob      = 1, -- do not display warning if using `grep`
-  _actions     = function() return M.globals.actions.files end,
-  actions      = { ["ctrl-g"] = { actions.grep_lgrep } },
+  rg_glob         = 1, -- do not display warning if using `grep`
+  _actions        = function() return M.globals.actions.files end,
+  actions         = { ["ctrl-g"] = { actions.grep_lgrep } },
   -- live_grep_glob options
   glob_flag      = "--iglob",     -- for case sensitive globs use '--glob'
   glob_separator = "%s%-%-", -- query separator pattern (lua): ' --'
@@ -1015,7 +1079,7 @@ M.defaults.grep_curbuf = vim.tbl_deep_extend("force", M.defaults.grep, {
   rg_glob          = false,         -- meaningless for single file rg
   exec_empty_query = true, -- makes sense to display lines immediately
   fzf_opts         = {
-    ["--delimiter"] = "[:]",
+    ["--delimiter"] = entry_delimiter(),
     ["--with-nth"]  = "2..",
     ["--nth"]       = "2..",
   },
@@ -1062,6 +1126,7 @@ M.defaults.oldfiles = {
   git_icons               = false,
   stat_file               = true,
   stat_timeout            = 100,
+  _filename_only          = true, -- bare paths only, no location fields
   include_current_session = false,
   ignore_current_buffer   = true,
   fzf_opts                = { ["--tiebreak"] = "index", ["--multi"] = true },
@@ -1094,7 +1159,7 @@ M.defaults.quickfix = {
   valid_only       = false,
   fzf_opts         = {
     ["--multi"]     = true,
-    ["--delimiter"] = "[\\]:]",
+    ["--delimiter"] = entry_delimiter(),
     ["--with-nth"]  = "2..",
   },
   line_field_index = "{3}",
@@ -1127,7 +1192,7 @@ M.defaults.loclist = {
   valid_only       = false,
   fzf_opts         = {
     ["--multi"]     = true,
-    ["--delimiter"] = "[\\]:]",
+    ["--delimiter"] = entry_delimiter(),
     ["--with-nth"]  = "2..",
   },
   line_field_index = "{3}",
@@ -1275,14 +1340,17 @@ M.defaults.lines = {
   _fmt             = {
     -- NOTE: `to` is not needed, we format at the source in `buffer_lines`
     to   = false,
-    from = function(s, _)
+    from = function(s, opts)
       -- restore the format to something that `path.entry_to_file` can handle
       local bufnr0, lnum, text = s:match("%[(%d+)%].-(%d+) (.+)$")
       local bufnr = tonumber(bufnr0)
       if not bufnr then return "" end ---@cast bufnr integer
-      return string.format(
-        "[%s]%s%s:%s:%s", bufnr, utils.nbsp, path.tail(vim.api.nvim_buf_get_name(bufnr)), lnum, text
-      )
+      local sep = path.get_entry_separator(opts)
+      return table.concat({
+        "[" .. bufnr .. "]" .. utils.nbsp .. path.tail(vim.api.nvim_buf_get_name(bufnr)),
+        lnum,
+        text,
+      }, sep)
     end,
   },
   _actions         = function()
@@ -1318,7 +1386,7 @@ M.defaults.treesitter = {
   fzf_opts         = {
     ["--multi"]     = true,
     ["--tabstop"]   = "4",
-    ["--delimiter"] = "[:]",
+    ["--delimiter"] = entry_delimiter(),
     ["--with-nth"]  = "2..",
   },
   line_field_index = "{2}",
@@ -1328,8 +1396,9 @@ M.defaults.treesitter = {
   _cached_hls      = { "buf_name", "buf_nr", "buf_linenr", "path_colnr" },
   _fmt             = {
     to   = false,
-    from = function(s, _)
-      return s:gsub("\t\t", ": ")
+    from = function(s, opts)
+      local sep = path.get_entry_separator(opts)
+      return (s:gsub("\t\t", function() return sep .. " " end))
     end,
   },
 }
@@ -1348,7 +1417,7 @@ M.defaults.spellcheck = {
   fzf_opts         = {
     ["--multi"]     = true,
     ["--tabstop"]   = "4",
-    ["--delimiter"] = "[:]",
+    ["--delimiter"] = entry_delimiter(),
     ["--with-nth"]  = "2..",
   },
   line_field_index = "{2}",
@@ -1362,8 +1431,9 @@ M.defaults.spellcheck = {
   _headers         = { "actions" },
   _fmt             = {
     to   = false,
-    from = function(s, _)
-      return s:gsub("\t\t", ": ")
+    from = function(s, opts)
+      local sep = path.get_entry_separator(opts)
+      return (s:gsub("\t\t", function() return sep .. " " end))
     end,
   },
 }
@@ -1655,7 +1725,9 @@ M.defaults.lsp.symbols = {
   async_or_timeout = true,
   -- new formatting options with symbol name at the start
   fzf_opts         = {
-    ["--delimiter"] = string.format("[:%s]", utils.nbsp),
+    ["--delimiter"] = entry_delimiter(function(delim)
+      return utils.nbsp .. "|" .. delim
+    end),
     ["--tiebreak"]  = "begin",
     ["--multi"]     = true,
   },
@@ -1695,13 +1767,17 @@ M.defaults.lsp.document_symbols = vim.tbl_deep_extend("force", {}, M.defaults.ls
     ["--tiebreak"]  = "end",
     ["--multi"]     = true,
     ["--tabstop"]   = "4",
-    ["--delimiter"] = "[:]",
-    ["--with-nth"]  = utils.__IS_WINDOWS and "3.." or "2..",
+    ["--delimiter"] = entry_delimiter(),
+    ["--with-nth"]  = function(opts)
+      local sep = path.get_entry_separator(opts)
+      return sep == ":" and utils.__IS_WINDOWS and "3.." or "2.."
+    end,
   },
   _fmt        = {
-    _from = function(s)
+    _from = function(s, opts)
       -- Remove [<bufnr>] so  entry_to_file can parse as URI
-      return s:gsub(".-" .. utils.nbsp, ""):gsub("\t\t", ": ")
+      local sep = path.get_entry_separator(opts)
+      return (s:gsub(".-" .. utils.nbsp, ""):gsub("\t\t", function() return sep .. " " end))
     end,
   },
   _cached_hls = { "path_colnr", "buf_name", "buf_nr", "buf_linenr" },
@@ -2189,7 +2265,7 @@ M.defaults.dap = {
     _actions    = function() return M.globals.actions.files end,
     actions     = { ["ctrl-x"] = { fn = actions.dap_bp_del, reload = true } },
     fzf_opts    = {
-      ["--delimiter"] = "[\\]:]",
+      ["--delimiter"] = entry_delimiter(),
       ["--with-nth"]  = "2..",
     },
     _cached_hls = { "path_colnr", "path_linenr" },

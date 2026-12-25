@@ -26,6 +26,7 @@ local FzfLua = require("fzf-lua")
 ---@field cmd_opts? vim.SystemOpts vim.system opts for cmd
 ---@field _is_ueberzug? boolean ueberzug cmd
 ---@field pty? boolean require pty for cmd
+---@field cleanup? fun() request-owned cleanup invoked on completion or cancellation
 
 ---@class fzf-lua.buffer_or_file.Entry : fzf-lua.path.Entry, fzf-lua.cmd.Entry,{}
 ---@field do_not_cache? boolean
@@ -92,6 +93,7 @@ local FzfLua = require("fzf-lua")
 ---@field absolute_path? boolean
 ---@field strip_cwd_prefix? boolean
 ---@field render_crlf? boolean
+---@field entry_separator? string
 ---@field exec_empty_query? boolean
 ---@field file_ignore_patterns? string[]
 ---@field rg_glob? boolean
@@ -213,6 +215,8 @@ local FzfLua = require("fzf-lua")
 ---@field autoclose? boolean
 ---@field line_field_index? string
 ---@field field_index_expr? string
+---Separator between entry fields (`file`, `line`, `column`, `text`). Defaults to `"\31:"`; set to `":"` to restore the legacy colon format.
+---@field entry_separator? string
 ---@field _ctag? string
 ---Pager command for shell preview commands (e.g. `delta`).
 ---@field preview_pager? string
