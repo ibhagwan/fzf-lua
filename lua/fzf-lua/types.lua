@@ -26,6 +26,7 @@ local FzfLua = require("fzf-lua")
 ---@field cmd_opts? vim.SystemOpts vim.system opts for cmd
 ---@field _is_ueberzug? boolean ueberzug cmd
 ---@field pty? boolean require pty for cmd
+---@field cleanup? fun() request-owned cleanup invoked on completion or cancellation
 
 ---@class fzf-lua.buffer_or_file.Entry : fzf-lua.path.Entry, fzf-lua.cmd.Entry,{}
 ---@field do_not_cache? boolean

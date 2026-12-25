@@ -552,6 +552,7 @@ function Previewer.buffer_or_file:new(o, opts)
 end
 
 function Previewer.buffer_or_file:close(do_not_clear_cache)
+  self:_stop_preview_job()
   Previewer.base.close(self, do_not_clear_cache)
   self:stop_ueberzug()
 end
@@ -793,6 +794,19 @@ local parse_rich = function(content)
   return lines, extmarks
 end
 
+---@param entry fzf-lua.buffer_or_file.Entry
+local function run_entry_cleanup(entry)
+  if type(entry) ~= "table" then return end
+  local cleanup = entry.cleanup
+  if type(cleanup) ~= "function" then return end
+  entry.cleanup = nil
+  if vim.in_fast_event() then
+    vim.schedule(function() pcall(cleanup) end)
+  else
+    pcall(cleanup)
+  end
+end
+
 ---@param buf integer
 ---@param entry fzf-lua.cmd.Entry
 ---@param opts table
@@ -825,6 +839,7 @@ local start_cmd = function(buf, entry, opts)
     end)
   end
   on_exit = vim.schedule_wrap(function(obj0)
+    run_entry_cleanup(entry)
     if not api.nvim_buf_is_valid(buf) then return end
     if entry.cmd_stream ~= false then
       opts.on_exit()
@@ -955,6 +970,9 @@ end
 ---@return nil
 function Previewer.buffer_or_file:_populate_cmd_preview(tmpbuf, entry, entry_str)
   local opened, job = false, nil
+  local function cleanup()
+    run_entry_cleanup(entry)
+  end
   if entry.pty then
     self.clear_on_redraw = true -- cache it, but clear on resize
     self:set_preview_buf(tmpbuf, true)
@@ -963,6 +981,7 @@ function Previewer.buffer_or_file:_populate_cmd_preview(tmpbuf, entry, entry_str
       return utils.termopen(entry.cmd, {
         cwd = self.opts.cwd,
         on_exit = function()
+          cleanup()
           -- run post only after terminal job finished
           if not job then return end
           self:preview_buf_post(entry, true)
@@ -972,12 +991,13 @@ function Previewer.buffer_or_file:_populate_cmd_preview(tmpbuf, entry, entry_str
     end)
     self.stop_job = function()
       self.clear_on_redraw = false
-      fn.jobstop(job)
+      if job then fn.jobstop(job) end
       job = nil
+      cleanup()
     end
     return
   end
-  job = start_cmd(tmpbuf, entry, {
+  local ok, res = pcall(start_cmd, tmpbuf, entry, {
     cancel = function() return entry_str ~= self._last_entry end,
     on_send = function()
       if not job or opened then return end
@@ -985,13 +1005,22 @@ function Previewer.buffer_or_file:_populate_cmd_preview(tmpbuf, entry, entry_str
       self:set_preview_buf(tmpbuf, true)
     end,
     on_exit = function()
+      cleanup()
       if not job then return end
       self:preview_buf_post(entry)
     end,
   })
+  if not ok then
+    cleanup()
+    error(res)
+  end
+  job = res
   self.stop_job = function()
-    job:kill(uv.constants.SIGTERM) ---@diagnostic disable-next-line: assign-type-mismatch
-    job = nil
+    if job then
+      job:kill(uv.constants.SIGTERM) ---@diagnostic disable-next-line: assign-type-mismatch
+      job = nil
+    end
+    cleanup()
   end
 end
 
@@ -1002,13 +1031,16 @@ function Previewer.buffer_or_file:populate_preview_buf(entry_str)
   ---@cast self fzf-lua.previewer.BufferOrFile
   if not self.win or not self.win:validate_preview() then return end
   local co = assert(coroutine.running())
+  self._last_entry = entry_str
   -- schedule can avoid "cannot resume running coroutine"
   local entry = self:parse_entry(
     entry_str, vim.schedule_wrap(function(res) assert(coroutine.resume(co, res)) end)
   )
-  self._last_entry = entry_str
   entry = entry or coroutine.yield() ---@cast entry fzf-lua.buffer_or_file.Entry
-  if entry_str ~= self._last_entry or not self.win:validate_preview() then return false end
+  if entry_str ~= self._last_entry or not self.win:validate_preview() then
+    run_entry_cleanup(entry)
+    return false
+  end
   if utils.tbl_isempty(entry) then return end
 
   -- kill previously running jobs
@@ -1863,7 +1895,13 @@ function Previewer.vterm:parse_entry(entry_str)
   if spec.type == "cmd" then
     local cmdspec = type(res) == "table" and res or { cmd = { "sh", "-c", res }, env = nil }
     local cmd = type(cmdspec.cmd) == "table" and cmdspec.cmd or { "sh", "-c", cmdspec.cmd }
-    return { cmd = cmd, cmd_opts = { env = cmdspec.env }, line = entry.line, col = entry.col }
+    return {
+      cmd = cmd,
+      cmd_opts = { env = cmdspec.env },
+      cleanup = cmdspec.cleanup,
+      line = entry.line,
+      col = entry.col,
+    }
   else
     assert(type(res) == "table", res)
     ---@diagnostic disable-next-line: assign-type-mismatch

@@ -1,4 +1,4 @@
----@diagnostic disable: unused-local, unused-function, unused
+---@diagnostic disable: unused-local, unused-function, unused, missing-fields, param-type-mismatch, assign-type-mismatch, need-check-nil, inject-field, call-non-callable
 -- Serverlist unit + lifecycle tests. Everything runs in-process (no fzf
 -- UI): pure helpers are asserted directly, server discovery/kill/connect
 -- run against disposable `--listen` siblings spawned below.
@@ -392,13 +392,25 @@ describe("serverlist preview", function()
       local previewer = require("fzf-lua.previewer.fzf")
       local shot = vim.fn.tempname()
       local pv = previewer.nvim_server:new({}, { _screenshot = shot })
+      local function latest_shot()
+        local files = vim.fn.glob(shot .. "-*/*", false, true)
+        local best, best_seq
+        for _, file in ipairs(files) do
+          local seq = tonumber(vim.fn.fnamemodify(file, ":h"):match("-(%d+)$") or "")
+          if seq and (not best_seq or seq > best_seq) then
+            best_seq, best = seq, file
+          end
+        end
+        return best
+      end
       -- the dump keeps streaming after act returns on slow machines (and on
       -- unix only the shell `sleep` covers that); a single act may also hit
       -- a transient gatekeeper miss, exactly like a live preview refresh
       -- would, so retry a few times before calling it a failure
       local function converted_rows()
-        if not utils.screenshot_to_plaintext(shot) then return {} end
-        local ok, lines = pcall(vim.fn.readfile, shot)
+        local screenshot = latest_shot()
+        if not screenshot or not utils.screenshot_to_plaintext(screenshot) then return {} end
+        local ok, lines = pcall(vim.fn.readfile, screenshot)
         return ok and lines or {}
       end
       local function rows_ok()
@@ -407,19 +419,197 @@ describe("serverlist preview", function()
         return lines[1] and lines[1]:match("^AAA%-first%-row")
           and lines[2] and lines[2]:match("^BBB%-second%-row")
       end
+      local last_ret
       assert(wait_until(function()
           for _ = 1, 3 do
-            local cmd = pv:cmdline(nil).fn({ serverlist_entry(addr) }, 24, 80)
+            if type(last_ret) == "table" and last_ret.cleanup then last_ret.cleanup() end
+            last_ret = pv:cmdline(nil).fn({ serverlist_entry(addr) }, 24, 80)
+            local cmd = type(last_ret) == "table" and last_ret.cmd or last_ret
             assert(type(cmd) == "string", "preview returned no command")
             if rows_ok() then return true end
             -- pumping wait (not sleep): deferred screenshot work runs while
             -- waiting, then the next act retries like a preview refresh would
             vim.wait(1000, function() return rows_ok() end, 50)
+            if rows_ok() then return true end
           end
           return rows_ok()
         end, 30000), "preview rows wrong")
-      vim.fn.delete(shot)
+      -- request-owned cleanup removes the finished request's dump
+      local last_shot = latest_shot() ---@cast last_shot string
+      eq(type(last_ret) == "table" and type(last_ret.cleanup), "function")
+      last_ret.cleanup()
+      eq(vim.fn.filereadable(last_shot), 0)
+      -- let the target drop the just-stopped --remote-ui channel before retrying
+      vim.wait(100, function() return false end, 50)
+      -- cancellation cleanup also stops a pending remote-ui request
+      local cancelled = pv:cmdline(nil).fn({ serverlist_entry(addr) }, 24, 80)
+      eq(type(cancelled) == "table" and type(cancelled.cleanup), "function")
+      cancelled.cleanup()
+      vim.wait(200, function() return false end, 50)
+      eq(vim.fn.glob(shot .. "-*", false, true), {})
+      -- failed requests clean up the freshly created dump directory too
+      local failed = pv:cmdline(nil).fn({ serverlist_entry("/no/such/fzf-lua.sock") }, 24, 80)
+      eq(type(failed), "string")
+      eq(vim.fn.glob(shot .. "-*", false, true), {})
+      for _, dir in ipairs(vim.fn.glob(shot .. "*", false, true)) do
+        vim.fn.delete(dir, "rf")
+      end
     end)
+  end)
+
+  it("cleans up request directory when screenshot creation raises", function()
+    local previewer = require("fzf-lua.previewer.fzf")
+    local shot = vim.fn.tempname()
+    local pv = previewer.nvim_server({}, { _screenshot = shot })
+    local orig_writefile = vim.fn.writefile
+    local orig_rpcexec_timed = utils.rpcexec_timed
+    vim.fn.writefile = function() error("writefile boom") end
+    utils.rpcexec_timed = function()
+      return true, {}
+    end
+    local ok, res = pcall(function()
+      return pv:cmdline(nil).fn({ serverlist_entry("/tmp/fzf-lua-test.sock") }, 24, 80)
+    end)
+    vim.fn.writefile = orig_writefile
+    utils.rpcexec_timed = orig_rpcexec_timed
+    assert(ok, res)
+    eq(type(res), "string")
+    local plain = res:gsub("%^", "")
+    eq(plain:find("make_screenshot failed with error:", 1, true) ~= nil, true)
+    eq(plain:find("writefile boom", 1, true) ~= nil, true)
+    eq(vim.fn.glob(shot .. "-*", false, true), {})
+  end)
+end)
+
+describe("vterm preview cleanup", function()
+  local Vterm = require("fzf-lua.previewer.builtin").vterm
+
+  local function make_previewer(cmd, cleanup)
+    local pv = Vterm({}, {}, {
+      cmdline = function()
+        return {
+          type = "cmd",
+          fn = function() return { cmd = cmd, cleanup = cleanup } end,
+        }
+      end,
+    })
+    ---@diagnostic disable-next-line: missing-fields, assign-type-mismatch
+    pv.win = { layout = { preview = { height = 10, width = 80 } } }
+    pv.preview_buf_post = function() end
+    pv.set_preview_buf = function() end
+    return pv
+  end
+
+  it("runs cmd cleanup on completion", function()
+    local calls = 0
+    local pv = make_previewer(
+      { vim.v.progpath, "--headless", "-u", "NONE", "-c", "qa!" }, function() calls = calls + 1 end
+    )
+    local buf = vim.api.nvim_create_buf(false, true)
+    local entry = pv:parse_entry("entry")
+    eq(type(entry.cleanup), "function")
+    pv._last_entry = "entry"
+    pv:_populate_cmd_preview(buf, entry, "entry")
+    assert(wait_until(function() return calls == 1 end, 5000), "cleanup was not called")
+    pv:_stop_preview_job()
+    eq(calls, 1)
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
+  it("runs cmd cleanup when a parsed entry is discarded", function()
+    local calls = 0
+    local pv = make_previewer(
+      { vim.v.progpath, "--headless", "-u", "NONE", "-c", "qa!" }, function() calls = calls + 1 end
+    )
+    local checks = 0
+    pv.win = {
+      ---@diagnostic disable-next-line: missing-fields, assign-type-mismatch
+      layout = { preview = { height = 10, width = 80 } },
+      validate_preview = function()
+        checks = checks + 1
+        return checks == 1
+      end,
+    }
+    coroutine.wrap(function() pv:populate_preview_buf("entry") end)()
+    eq(calls, 1)
+  end)
+
+  it("cleans up when the picker closes during screenshot creation", function()
+    local calls = 0
+    local pv
+    pv = Vterm({}, {}, {
+      cmdline = function()
+        return {
+          type = "cmd",
+          fn = function()
+            pv.win.validate_preview = function() return false end
+            return {
+              cmd = { vim.v.progpath, "--headless", "-u", "NONE", "-c", "qa!" },
+              cleanup = function() calls = calls + 1 end,
+            }
+          end,
+        }
+      end,
+    })
+    ---@diagnostic disable-next-line: missing-fields, assign-type-mismatch
+    pv.win = {
+      layout = { preview = { height = 10, width = 80 } },
+      validate_preview = function() return true end,
+    }
+    coroutine.wrap(function() pv:populate_preview_buf("entry") end)()
+    eq(calls, 1)
+  end)
+
+  it("does not overwrite a newer preview started during parse_entry", function()
+    local calls = 0
+    local pv = make_previewer(
+      { vim.v.progpath, "--headless", "-u", "NONE", "-c", "qa!" }, function() end
+    )
+    pv.win = {
+      layout = { preview = { height = 10, width = 80 } },
+      validate_preview = function() return true end,
+    }
+    function pv:parse_entry(_)
+      self._last_entry = "newer"
+      return { cleanup = function() calls = calls + 1 end }
+    end
+    local ret = coroutine.wrap(function() return pv:populate_preview_buf("older") end)()
+    eq(ret, false)
+    eq(pv._last_entry, "newer")
+    eq(calls, 1)
+  end)
+
+  it("runs cmd cleanup when preview buffer is deleted before exit", function()
+    local calls = 0
+    local pv = make_previewer(
+      { vim.v.progpath, "--headless", "-u", "NONE", "-c", "sleep 200m", "-c", "qa!" },
+      function() calls = calls + 1 end
+    )
+    local buf = vim.api.nvim_create_buf(false, true)
+    local entry = pv:parse_entry("entry")
+    pv._last_entry = "entry"
+    pv:_populate_cmd_preview(buf, entry, "entry")
+    vim.api.nvim_buf_delete(buf, { force = true })
+    assert(wait_until(function() return calls == 1 end, 5000), "cleanup was not called")
+    pv:_stop_preview_job()
+    eq(calls, 1)
+  end)
+
+  it("runs cmd cleanup on cancellation", function()
+    local calls = 0
+    local pv = make_previewer(
+      { vim.v.progpath, "--headless", "-u", "NONE", "-c", "sleep 10", "-c", "qa!" },
+      function() calls = calls + 1 end
+    )
+    local buf = vim.api.nvim_create_buf(false, true)
+    local entry = pv:parse_entry("entry")
+    pv._last_entry = "entry"
+    pv:_populate_cmd_preview(buf, entry, "entry")
+    pv:_stop_preview_job()
+    eq(calls, 1)
+    vim.wait(100, function() return false end, 50)
+    eq(calls, 1)
+    vim.api.nvim_buf_delete(buf, { force = true })
   end)
 end)
 

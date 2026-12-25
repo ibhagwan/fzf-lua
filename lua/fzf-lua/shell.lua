@@ -308,6 +308,7 @@ M.stringify = function(contents, opts, fzf_field_index)
 
   local cmd, id = M.pipe_wrap_fn(function(pipe, ...)
     local args, n = { ... }, select("#", ...)
+    local cleanup ---@type function?
     -- Contents could be dependent or args, e.g. live_grep which
     -- generates a different command based on the typed query
     -- redefine local contents to prevent override on function call
@@ -320,6 +321,8 @@ M.stringify = function(contents, opts, fzf_field_index)
           or (opts.__stringify_cmd and type(contents) == "function" and contents(unpack(args, 1, n)))
         or contents
       if opts.__stringify_cmd and type(ret) == "table" then
+        ---@diagnostic disable-next-line: undefined-field
+        cleanup = ret.cleanup
         ---@diagnostic disable-next-line: undefined-field
         return ret.cmd, (ret.env or opts.env)
       else
@@ -340,8 +343,22 @@ M.stringify = function(contents, opts, fzf_field_index)
 
     -- local on_finish = function(code, sig, from, pid)
     -- print("finish", pipe, pipe_want_close, code, sig, from, pid)
+    local function finish_cleanup()
+      local cb = cleanup
+      cleanup = nil
+      if type(cb) ~= "function" then return end
+      if vim.in_fast_event() then
+        vim.schedule(function() pcall(cb) end)
+      else
+        pcall(cb)
+      end
+    end
+
     local on_finish = function(_, _, _, _)
-      if not pipe then return end
+      if not pipe then
+        finish_cleanup()
+        return
+      end
       pipe_want_close = true
       if write_cb_count == 0 then
         -- only close if all our uv.write calls are completed
@@ -349,6 +366,7 @@ M.stringify = function(contents, opts, fzf_field_index)
         pipe = nil
         -- Run the postprocess function
         if type(fn_postprocess) == "function" then fn_postprocess(opts) end
+        finish_cleanup()
       end
     end
 
@@ -418,7 +436,7 @@ M.stringify = function(contents, opts, fzf_field_index)
         coroutine.wrap(function() on_write("[DEBUG] [st] " .. contents .. EOL) end)()
       end
 
-      libuv.async_spawn({
+      local spawn_ok, spawn_err = pcall(libuv.async_spawn, {
         cwd = opts.cwd,
         cmd = contents,
         env = env,
@@ -432,7 +450,12 @@ M.stringify = function(contents, opts, fzf_field_index)
         -- Must send value, 'coroutinify' adds callback as last argument
         -- which will conflict with the 'fn_transform' argument
         -- send true to force line processing without transformation
-      }, true)
+      }, true
+      )
+      if not spawn_ok then
+        finish_cleanup()
+        error(spawn_err)
+      end
     else
       -- callback with newline
       local on_write_nl = function(data, cb)
