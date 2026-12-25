@@ -270,21 +270,14 @@ M.tagstack = function(opts)
       end
     end
     -- table.insert(entries, ("%s)%s[%s]%s%s%s%s:%s:%s: %s %s"):format(
+    local sep = path.get_entry_separator(opts)
     table.insert(
       entries,
-      ("%s)%s%s%s%s:%s:%s: %s %s"):format(
-        utils.ansi_codes.yellow(tostring(i)),
-        utils.nbsp,
-        -- utils.ansi_codes.yellow(tostring(tag.bufnr)),
-      -- utils.nbsp,
-        buficon or "",
-        buficon and utils.nbsp or "",
-        utils.ansi_codes.magenta(#bufname > 0 and bufname or "[No Name]"),
-        utils.ansi_codes.green(tostring(tag.lnum)),
-        tag.col,
-        utils.ansi_codes.red("[" .. tag.tagname .. "]"),
-        tag.text
-      )
+      utils.ansi_codes.yellow(tostring(i)) .. ")" .. utils.nbsp .. (buficon or "")
+        .. (buficon and utils.nbsp or "")
+        .. utils.ansi_codes.magenta(#bufname > 0 and bufname or "[No Name]") .. sep
+        .. utils.ansi_codes.green(tostring(tag.lnum)) .. sep .. tostring(tag.col) .. sep .. " "
+        .. utils.ansi_codes.red("[" .. tag.tagname .. "]") .. " " .. tag.text
     )
   end
 
@@ -765,21 +758,19 @@ M.autocmds = function(opts)
     return ret
   end
 
+  local sep = path.get_entry_separator(opts)
   local contents = function(cb)
     coroutine.wrap(function()
       local co = coroutine.running()
       ---@cast co thread
-      cb(string.format(
-        "%s:%d:%s%s", "<none>", 0, separator,
-        format({
+      cb("<none>" .. sep .. "0" .. sep .. separator .. format({
           event = "event",
           pattern = "pattern",
           group = "group",
           code = "code",
           desc = "description",
           color = false,
-        })
-      ), function(err)
+        }), function(err)
         coroutine.resume(co)
         if err then cb(nil) end
       end)
@@ -790,16 +781,13 @@ M.autocmds = function(opts)
           file = info and info.source and info.source:sub(2) or ""
           line = info and info.linedefined or 0
         end
-        local entry = string.format(
-          "%s:%d:%s%s", file, line, separator,
-          format({
+        local entry = file .. sep .. tostring(line) .. sep .. separator .. format({
             event = utils.ansi_codes.blue(a.event),
             pattern = utils.ansi_codes.yellow(a.pattern),
             group = utils.ansi_codes.green(a.group_name and vim.trim(tostring(a.group_name)) or " "),
             code = a.callback and utils.ansi_codes.red(tostring(a.callback)) or a.command,
             desc = a.desc,
           })
-        )
         cb(entry, function(err)
           coroutine.resume(co)
           if err then cb(nil) end

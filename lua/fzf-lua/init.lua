@@ -255,6 +255,10 @@ function M.setup(opts, do_not_reset_defaults)
   end
   -- set custom &nbsp if caller requested
   if type(opts.nbsp) == "string" then utils.nbsp = opts.nbsp end
+  -- set custom entry separator if requested (default is US + colon)
+  path.entry_separator = type(opts.entry_separator) == "string" and #opts.entry_separator > 0
+    and opts.entry_separator
+    or path.DEFAULT_ENTRY_SEPARATOR
   -- store the setup options
   config.setup_opts = opts
   -- setup highlights

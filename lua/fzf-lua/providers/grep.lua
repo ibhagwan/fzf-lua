@@ -155,7 +155,11 @@ M.live_grep = function(opts)
   if not opts then return end
 
   -- register opts._cmd, toggle_ignore/title_flag/--fixed-strings
+  ---@diagnostic disable-next-line: inject-field
+  opts.__live_launch = true
   local cmd0 = get_grep_cmd(opts, core.fzf_query_placeholder, 2)
+  ---@diagnostic disable-next-line: inject-field
+  opts.__live_launch = nil
 
   -- if multiprocess is optional (=1) and no prpocessing is required
   -- use string contents (shell command), stringify_mt will use the
@@ -196,6 +200,8 @@ M.live_grep_native = function(opts)
     rg_glob = false,
   })
 
+  ---@diagnostic disable-next-line: inject-field
+  opts.__live_native = true
   opts = normalize_live_grep_opts(opts)
   if not opts then return end
 
@@ -287,7 +293,9 @@ M.grep_project = function(opts)
   -- by default, do not include filename in search
   opts.fzf_opts = opts.fzf_opts or {}
   if opts.fzf_opts["--delimiter"] == nil then
-    opts.fzf_opts["--delimiter"] = ":"
+    opts.fzf_opts["--delimiter"] = function(o)
+      return path.entry_delimiter(path.get_entry_separator(o))
+    end
   end
   if opts.fzf_opts["--nth"] == nil then
     opts.fzf_opts["--nth"] = "3.."

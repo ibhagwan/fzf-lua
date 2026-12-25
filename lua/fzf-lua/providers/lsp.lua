@@ -49,11 +49,13 @@ end
 
 ---@param locations lsp.Location[]|lsp.LocationLink[]
 ---@param enc 'utf-8'|'utf-16'|'utf-32'
+---@param opts? table
 ---@return string[]
-local function locations_to_entries(locations, enc)
+local function locations_to_entries(locations, enc, opts)
   local items = vim.lsp.util.locations_to_items(locations, enc)
+  local sep = path.get_entry_separator(opts)
   local item2entry = function(item)
-    return ("%s:%d:%d:"):format(item.filename, item.lnum, item.col)
+    return item.filename .. sep .. tostring(item.lnum) .. sep .. tostring(item.col) .. sep
   end
   return vim.tbl_map(item2entry, items)
 end
@@ -61,7 +63,7 @@ end
 local jump_to_location = function(opts, result, enc)
   local action = opts.jump1_action
   if action then
-    local entries = locations_to_entries({ result }, enc)
+    local entries = locations_to_entries({ result }, enc, opts)
     return opts.jump1_action(entries, opts)
   end
 
@@ -331,12 +333,13 @@ local function symbol_handler(opts, cb, _, result, ctx, _)
         end
         if opts.__sym_bufnr and not opts.pickers then -- use old format on "global" picker
           -- document_symbols
-          entry1 = string.format(
-            "[%s]%s%s:%s:%s\t\t%s", utils.ansi_codes[opts.hls.buf_nr](tostring(opts.__sym_bufnr)),
-            utils.nbsp, utils.ansi_codes[opts.hls.buf_name](opts.__sym_bufname),
-            utils.ansi_codes[opts.hls.buf_linenr](tostring(entry.lnum)),
-            utils.ansi_codes[opts.hls.path_colnr](tostring(entry.col)), symbol
-          )
+          local sep = path.get_entry_separator(opts)
+          entry1 = "[" .. utils.ansi_codes[opts.hls.buf_nr](tostring(opts.__sym_bufnr))
+            .. "]" .. utils.nbsp
+            .. utils.ansi_codes[opts.hls.buf_name](opts.__sym_bufname) .. sep
+            .. utils.ansi_codes[opts.hls.buf_linenr](tostring(entry.lnum)) .. sep
+            .. utils.ansi_codes[opts.hls.path_colnr](tostring(entry.col)) .. "\t\t"
+            .. symbol
         else
           -- workspace_symbols
           local align = 48 + mbicon_align + utils.ansi_escseq_len(symbol)

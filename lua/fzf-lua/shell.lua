@@ -233,6 +233,7 @@ M.stringify_mt = function(contents, opts)
       "absolute_path",
       "strip_cwd_prefix",
       "render_crlf",
+      "entry_separator",
       "exec_empty_query",
       "file_ignore_patterns",
       "rg_glob",

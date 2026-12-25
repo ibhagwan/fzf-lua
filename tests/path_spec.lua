@@ -403,6 +403,84 @@ describe("Testing path module", function()
       end
     end)
 
+    it("US+colon separator handles colons in filenames", function()
+      local sep = path.entry_separator
+      eq(sep, "\31:")
+      local f = "/tmp/a::::b.md"
+      local e = f .. sep .. "12" .. sep .. "3" .. sep .. " hello:world"
+      eq(path.entry_to_file(e, {}), {
+        stripped = e,
+        path = f,
+        line = 12,
+        col = 3,
+      })
+      eq(path.entry_to_text(e, {}), " hello:world")
+      -- line without column
+      local e2 = f .. sep .. "7" .. sep .. " body"
+      eq(path.entry_to_file(e2, {}), {
+        stripped = e2,
+        path = f,
+        line = 7,
+        col = 0,
+      })
+      eq(path.entry_to_text(e2, {}), " body")
+      -- plain filename with colons and no fs_stat entry
+      local p = "/nonexistent/foo:bar:baz.txt"
+      eq(path.entry_to_file(p, {}), { stripped = p, path = p, line = 0, col = 0 })
+    end)
+
+    it("legacy colon entries still parse and explicit colon mode works", function()
+      local e = "/tmp/test:foo:bar.txt:8:2: hello"
+      eq(path.entry_to_file(e, {}), {
+        stripped = e,
+        path = "/tmp/test:foo:bar.txt",
+        line = 8,
+        col = 2,
+      })
+      eq(path.entry_to_text(e, {}), " hello")
+      local o = { entry_separator = ":" }
+      eq(path.entry_to_file("/tmp/test.txt:5:6: hi", o), {
+        stripped = "/tmp/test.txt:5:6: hi",
+        path = "/tmp/test.txt",
+        line = 5,
+        col = 6,
+      })
+      eq(path.entry_to_text("/tmp/test.txt:5:6: hi", o), " hi")
+      eq(path.entry_delimiter(":"), "[:]")
+    end)
+
+    it("terminal buffer keeps saved line with default separator", function()
+      local buf = vim.api.nvim_create_buf(false, true)
+      vim.api.nvim_buf_set_name(buf, "term://ls(1)")
+      local orig = utils.is_term_buffer
+      local ok, err = pcall(function()
+        utils.is_term_buffer = function(b) return b == buf end
+        local sep = path.entry_separator
+        local e = ("[%d]%s%s%s27"):format(buf, utils.nbsp, "term://ls(1)", sep)
+        local r = path.entry_to_file(e, {})
+        eq(r.path, "term://ls(1)")
+        eq(r.line, 27)
+        eq(r.col, 0)
+        eq(r.terminal, true)
+      end)
+      utils.is_term_buffer = orig
+      vim.api.nvim_buf_delete(buf, { force = true })
+      if not ok then error(err) end
+    end)
+
+    it("entry_to_location supports both separators", function()
+      local sep = path.entry_separator
+      local uri = "file:///tmp/x"
+      local r = path.entry_to_location(uri .. sep .. "5" .. sep .. "6" .. sep, {})
+      eq(r.uri, uri)
+      eq(r.line, 5)
+      eq(r.col, 6)
+      local l = path.entry_to_location(uri .. ":5:6:", {})
+      eq(l.uri, uri)
+      eq(l.line, 5)
+      eq(l.col, 6)
+    end)
+
     it("tilde expansion", function()
       helpers.SKIP_IF_WIN()
       local home = os.getenv("HOME")

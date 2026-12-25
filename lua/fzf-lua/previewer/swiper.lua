@@ -74,6 +74,25 @@ end
 ---@return integer? col_offset
 function M.base:parse_lnum_col(line, is_entry)
   local prefix, lnum, col, off
+  -- rendered lines may contain the raw separator or only its visible colon;
+  -- try each separately (Lua patterns have no optional captures)
+  local sep = path.get_entry_separator(self.opts)
+  local function visible_width(s)
+    return vim.fn.strwidth((s:gsub("[%z\1-\31\127]", "")))
+  end
+  local sep_variants = {
+    { pat = utils.lua_regex_escape(sep), delta = visible_width(sep) - 1 },
+  }
+  local rendered = (sep:gsub("[%z\1-\31\127]", ""))
+  if rendered ~= sep and #rendered > 0 and not (sep:sub(-1) == ":" and rendered == ":") then
+    sep_variants[#sep_variants + 1] = {
+      pat = utils.lua_regex_escape(rendered),
+      delta = visible_width(rendered) - 1,
+    }
+  end
+  if sep:sub(-1) == ":" and #sep > 1 then
+    sep_variants[#sep_variants + 1] = { pat = ":", delta = 0 }
+  end
   if self.picker == "git_blame" then
     prefix, lnum = line:match("^(.-)(%d+)%)")
     off = 1 + (lnum and #tostring(lnum) or 0)
@@ -84,15 +103,26 @@ function M.base:parse_lnum_col(line, is_entry)
     prefix, lnum = line:match("^(.-)(%d+)")
     off = 1 + (lnum and #tostring(lnum) or 0)
   elseif self.picker:match("l?grep_curbuf") then
-    prefix, lnum, col = line:match("^(.-)(%d+):(%d+):")
-    if not lnum then
-      -- col may be missing if search=""
-      prefix, lnum = line:match("^(.-)(%d+):")
+    local delta = 0
+    for _, variant in ipairs(sep_variants) do
+      prefix, lnum, col = line:match("^(.-)(%d+)" .. variant.pat .. "(%d+)" .. variant.pat)
+      if not lnum then
+        -- col may be missing if search=""
+        prefix, lnum = line:match("^(.-)(%d+)" .. variant.pat)
+      end
+      if lnum then
+        delta = variant.delta
+        break
+      end
     end
     off = (lnum and #tostring(lnum) or 0) + (col and (#tostring(col) + 1) or 0)
+      + delta * (col and 2 or 1)
   elseif self.picker == "treesitter" or self.picker == "lsp_document_symbols" then
     prefix = line:gsub("%s+$", ""):match("(.*%s+).+$")
-    lnum, col = line:match("^.-(%d+):(%d+)%s")
+    for _, variant in ipairs(sep_variants) do
+      lnum, col = line:match("^.-(%d+)" .. variant.pat .. "(%d+)%s")
+      if lnum then break end
+    end
     off = col and (1 - assert(utils.tointeger(col)) - 1) or nil
   end
   if lnum then

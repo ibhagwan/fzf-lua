@@ -352,7 +352,7 @@ local sel_to_qf = function(selected, opts, is_loclist)
   local qf_list = {}
   for i = 1, #selected do
     local file = path.entry_to_file(selected[i], opts)
-    local text = assert(file.stripped):match(":%d+:%d?%d?%d?%d?:?(.*)$")
+    local text = path.entry_to_text(assert(file.stripped), opts)
     qf_list[#qf_list + 1] = {
       bufnr = file.bufnr,
       filename = file.bufname or file.path or file.uri,
@@ -740,7 +740,10 @@ M.goto_jump = function(selected, opts)
       -- jump is in current
       filepath = vim.api.nvim_buf_get_name(0)
     end
-    local entry = ("%s:%d:%d:"):format(filepath, tonumber(lnum), tonumber(col) + 1)
+    local sep = path.get_entry_separator(opts)
+    local entry = filepath .. sep
+      .. tostring(tonumber(lnum)) .. sep
+      .. tostring(tonumber(col) + 1) .. sep
     M.file_edit({ entry }, opts)
   end
 end

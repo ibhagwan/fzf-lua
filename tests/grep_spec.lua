@@ -17,7 +17,7 @@ T["grep"]["search"]["regex"] = new_set({ parametrize = { { false }, { true }, { 
     local screen_opts = {
       -- Ignore prompt containing our search string (different on win)
       -- Debug output command is different on Windows due to ^ escapes
-      ignore_text = helpers.IS_WIN() and { 4, 6, 9, 10, 12, 18, 28 } or { 28 },
+      ignore_text = helpers.IS_WIN() and { 4, 6, 8, 9, 10, 12, 18, 28 } or { 28 },
       normalize_paths = helpers.IS_WIN(),
     }
     local path = vim.fs.joinpath(vim.fn.stdpath("data"), "lazy", "nvim-web-devicons") ---@diagnostic disable-line: param-type-mismatch
@@ -42,10 +42,15 @@ T["grep"]["search"]["regex"] = new_set({ parametrize = { { false }, { true }, { 
         -- Verify previewer "last_entry" was set
         child.type_keys("<c-j>")
         child.wait_until(function()
-          return child.lua_get([[FzfLua.utils.fzf_winobj()._previewer.last_entry]])
-            :match(string.format(
-              " tests%sgrep_spec.lua:32:21:", helpers.IS_WIN() and [[\]] or [[/]]
-            )) ~= nil
+          return child.lua_get(
+            [[(function()
+            local last = FzfLua.utils.fzf_winobj()._previewer.last_entry
+            if type(last) ~= "string" then return false end
+            local e = require("fzf-lua.path").entry_to_file(last, {})
+            local tail = (e.path or ""):gsub("\\", "/")
+            return tail:match("tests/grep_spec.lua$") ~= nil and e.line == 32 and e.col == 21
+          end)()]]
+          )
         end)
       end,
     })

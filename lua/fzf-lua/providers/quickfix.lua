@@ -1,6 +1,7 @@
 ---@diagnostic disable-next-line: deprecated
 local core = require "fzf-lua.core"
 local utils = require "fzf-lua.utils"
+local path = require "fzf-lua.path"
 local config = require "fzf-lua.config"
 local make_entry = require "fzf-lua.make_entry"
 
@@ -41,7 +42,9 @@ local quickfix_run = function(opts, cfg)
         local entry = make_entry.file(entry0, opts)
         if not entry then return end
         cb(
-          string.format("[%s]%s%s", utils.ansi_codes.yellow(tostring(loc.bufnr)), utils.nbsp, entry),
+          string.format("[%s]", utils.ansi_codes.yellow(tostring(loc.bufnr))) .. path.get_entry_separator(
+              opts
+            ) .. utils.nbsp .. entry,
           function(err)
             if err then return end
             -- close the pipe to fzf, this

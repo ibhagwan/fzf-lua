@@ -75,21 +75,42 @@ end
 
 ---@return string
 function Previewer.base:fzf_delimiter()
-  -- set delimiter to ':'
-  -- entry format is 'file:line:col: text'
+  -- set delimiter to the active entry separator, e.g. 'file<sep>line<sep>col<sep> text'
+  local sep = path.get_entry_separator(self.opts)
   local delim = self.opts.fzf_opts and self.opts.fzf_opts["--delimiter"]
-  if not delim then
-    delim = "[:]"
-  elseif not delim:match(":") then
-    if delim:match("%[.*%]") then
-      delim = delim:gsub("%]", ":]")
-    else
-      -- remove surrounding quotes
-      delim = delim:match("^'?(.*)'$?") or delim
-      delim = "[" .. utils.rg_escape(delim):gsub("%]", "\\]") .. ":]"
+  if type(delim) == "function" then delim = delim(self.opts) end
+  if sep == ":" then
+    -- preserve the legacy colon behavior exactly
+    if not delim then
+      delim = "[:]"
+    elseif not delim:match(":") then
+      if delim:match("%[.*%]") then
+        delim = delim:gsub("%]", ":]")
+      else
+        -- remove surrounding quotes
+        delim = delim:match("^'?(.*)'$?") or delim
+        delim = "[" .. utils.rg_escape(delim):gsub("%]", "\\]") .. ":]"
+      end
     end
+    return delim
   end
-  return delim
+  local entry_delim = path.entry_delimiter(sep)
+  if not delim then return entry_delim end
+  -- custom delimiter (e.g. icon/bufnum stripping) must keep splitting both
+  -- the display fields and the location fields
+  if delim:find(entry_delim, 1, true) then
+    return delim
+  end
+  if delim:match("%[.*%]") then
+    return delim .. "|" .. entry_delim
+  end
+  -- keep custom colon-containing regex delimiters as regexes (legacy behavior)
+  if delim:match(":") then
+    return delim .. "|" .. entry_delim
+  end
+  -- remove surrounding quotes
+  delim = delim:match("^'?(.*)'$?") or delim
+  return "[" .. utils.rg_escape(delim):gsub("%]", "\\]") .. "]|" .. entry_delim
 end
 
 -- Generic shell command previewer
@@ -521,16 +542,100 @@ local function wait_screenshot_settled(screenshot, timeout_ms)
   return settled
 end
 
+---@param uis any
+---@param known? table<integer, boolean>
+---@return integer?
+local function pick_ui_chan(uis, known)
+  if type(uis) ~= "table" then return end
+  local fallback
+  -- prefer a UI that attached after the initial list (e.g. --remote-ui)
+  if known then
+    for _, ui in ipairs(uis) do
+      if ui.chan and not known[ui.chan] then return ui.chan end
+    end
+  end
+  for _, ui in ipairs(uis) do
+    if ui.chan then
+      if ui.stdout_tty then return ui.chan end
+      fallback = fallback or ui.chan
+    end
+  end
+  return fallback
+end
+
+---@param err any
+---@return boolean
+local function is_screenshot_arity_error(err)
+  local msg = tostring(err)
+  return (msg:match("Wrong number of arguments") or msg:match("Expected %d+ arguments?")) ~= nil
+end
+
+---Call nvim__screenshot across both the old `(path)` and new `(chan, path)` API.
+---@param addr string
+---@param shot_path string
+---@param chan? integer
+---@return boolean
+---@return any? error
+local function ui_screenshot(addr, shot_path, chan)
+  if chan then
+    local ok, err = utils.rpcexec(addr, "nvim__screenshot", chan, shot_path)
+    if ok then return true end
+    -- old nvim has a 1-arg nvim__screenshot(path); fall back to it
+    if not is_screenshot_arity_error(err) then
+      return false, err
+    end
+  end
+  local ok, err = utils.rpcexec(addr, "nvim__screenshot", shot_path)
+  return ok, err
+end
+
+---@param addr string
+---@param shot_path string
+---@param known table<integer, boolean>
+---@param tries integer
+---@param request? table
+local function request_remote_screenshot(addr, shot_path, known, tries, request)
+  if request and request.cancelled then return end
+  local ok, uis = utils.rpcexec_timed(addr, "nvim_list_uis")
+  if request and request.cancelled then return end
+  local chan = ok and pick_ui_chan(uis, known) or nil
+  if not chan and tries > 0 then
+    vim.defer_fn(function()
+      request_remote_screenshot(addr, shot_path, known, tries - 1, request)
+    end, 10)
+    return
+  end
+  ui_screenshot(addr, shot_path, chan)
+end
+
+local screenshot_seq = 0
+
+---@param base string
+---@return string path
+---@return string dir
+local function unique_screenshot_path(base)
+  while true do
+    screenshot_seq = screenshot_seq + 1
+    local dir = string.format("%s-%d-%d", base, vim.fn.getpid(), screenshot_seq)
+    if not uv.fs_stat(dir) then
+      vim.fn.mkdir(dir, "p")
+      return path.join({ dir, "dump" }), dir
+    end
+  end
+end
+
 -- generate screenshot
 -- spawn a temporary tui for non-tui/headless client
 ---@param screenshot string
 ---@param addr string
 ---@param lines integer
 ---@param columns integer
+---@param request? table
 ---@return boolean|integer? pid
 ---@return string|any, ...any error
-local function make_screenshot(screenshot, addr, lines, columns)
+local function make_screenshot(screenshot, addr, lines, columns, request)
   local closing = false
+  request = request or {}
   -- timed: a wedged target must fail here, not freeze the picker forever
   local ok, uis = utils.rpcexec_timed(addr, "nvim_list_uis") --[[@as boolean, { stdout_tty: boolean }[]?]]
   vim.fn.writefile({}, screenshot)
@@ -541,37 +646,59 @@ local function make_screenshot(screenshot, addr, lines, columns)
     ---@diagnostic disable-next-line: missing-return-value
     return nil, uis
   end
-  local uis_list = uis or {} ---@type { stdout_tty: boolean } []
+  local uis_list = uis or {} ---@type { chan: integer?, stdout_tty: boolean } []
   local has_tui = false
+  local known_chans = {}
   for _, info in ipairs(uis_list) do
+    if info.chan then known_chans[info.chan] = true end
     if info.stdout_tty then
       has_tui = true
-      break
     end
   end
   if has_tui then
+    local chan = pick_ui_chan(uis_list)
     -- deliberately untimed below: the target just proved responsive via
     -- the timed gatekeeper above, and a slow dump-ack must still complete
     -- (a timeout here would abort an otherwise healthy screenshot)
     if vim.env.NVIM == addr then -- parent instance
-      return utils.rpcexec(addr, "nvim__screenshot", screenshot)
+      return ui_screenshot(addr, screenshot, chan)
     end
     if utils.__IS_WINDOWS then
       -- Screenshot at native size: `vim._with({ o = { lines, columns }})`
       -- resizes the TARGET's UI (and every grid on it) which wedges
       -- remote/tmux terminals; fzf crops/scrolls oversized dumps itself.
       return utils.rpcexec(
-        addr, "nvim_exec_lua", "return vim.api.nvim__screenshot(...)", { screenshot }
+        addr, "nvim_exec_lua",
+        [[
+        local screenshot, chan = ...
+        if chan then
+          local ok, err = pcall(vim.api.nvim__screenshot, chan, screenshot)
+          if ok then return end
+          if not (tostring(err):match("Wrong number of arguments")
+            or tostring(err):match("Expected %d+ arguments?")) then
+            error(err, 0)
+          end
+        end
+        return vim.api.nvim__screenshot(screenshot)
+      ]], { screenshot, chan }
       )
     end
     return utils.rpcexec(
       addr, "nvim_exec_lua",
       [[
-      local lines, columns, screenshot = ...
+      local lines, columns, screenshot, chan = ...
       return vim._with({ o = { lines = lines, columns = columns } }, function()
-        vim.api.nvim__screenshot(screenshot)
+        if chan then
+          local ok, err = pcall(vim.api.nvim__screenshot, chan, screenshot)
+          if ok then return end
+          if not (tostring(err):match("Wrong number of arguments")
+            or tostring(err):match("Expected %d+ arguments?")) then
+            error(err, 0)
+          end
+        end
+        return vim.api.nvim__screenshot(screenshot)
       end)
-    ]], { lines, columns, screenshot }
+    ]], { lines, columns, screenshot, chan }
     )
   end
   local nvim_bin = os.getenv("FZF_LUA_NVIM_BIN") or vim.v.progpath
@@ -591,19 +718,23 @@ local function make_screenshot(screenshot, addr, lines, columns)
       -- deliberately untimed: the timed gatekeeper above already proved
       -- the target responsive, and capping this would drop slow-but-healthy
       -- dumps (the settle waiter and pager fallback bound the total wait)
-      vim.defer_fn(function() utils.rpcexec(addr, "nvim__screenshot", screenshot) end, 10)
       vim.defer_fn(function()
-        if utils.__IS_WINDOWS then
-          -- The dump lands async after the rpc returns; killing the
-          -- client at a fixed delay aborts it (permanently empty file).
-          -- Wait for the settled dump first, same condition the pager
-          -- side uses below.
-          wait_screenshot_settled(screenshot, 2000)
-        end
+        if request.cancelled then return end
+        request_remote_screenshot(addr, screenshot, known_chans, 5, request)
+      end, 10)
+      vim.defer_fn(function()
+        if request.cancelled then return end
+        -- The dump lands async after the rpc returns; killing the
+        -- client at a fixed delay aborts it (permanently empty file).
+        -- Wait for the settled dump first, same condition the pager
+        -- side uses below.
+        wait_screenshot_settled(screenshot, 2000)
+        if request.cancelled then return end
         vim.fn.jobstop(chan0)
       end, 20)
     end,
   })
+  request.job = type(chan) == "number" and chan > 0 and chan or nil
   -- `jobpid` throws when the spawn failed (bad binary, no pty, ...);
   -- surface it as a preview error instead of a silent action failure.
   local ok_job, pid_or_err = pcall(vim.fn.jobpid, chan)
@@ -624,9 +755,22 @@ function Previewer.nvim_server:cmdline(_)
     FzfLua.get_info().query = items[2] or ""
     local addr = parse_entry(items[1])
     if not addr then return utils.shell_nop() end
-    local screenshot = assert(self.opts._screenshot) ---@type string
-    local pid, err = make_screenshot(screenshot, addr, lines, columns)
+    local shot_base = assert(self.opts._screenshot) ---@type string
+    local screenshot, shot_dir = unique_screenshot_path(shot_base)
+    local request = { cancelled = false, cleaned = false, dir = shot_dir }
+    local function cleanup()
+      if request.cleaned then return end
+      request.cleaned = true
+      request.cancelled = true
+      if request.job then
+        pcall(vim.fn.jobstop, request.job)
+        request.job = nil
+      end
+      pcall(vim.fn.delete, request.dir, "rf")
+    end
+    local pid, err = make_screenshot(screenshot, addr, lines, columns, request)
     if err then
+      cleanup()
       return "echo "
         .. FzfLua.libuv.shellescape(
           string.format("make_screenshot failed with error: %s", tostring(err))
@@ -684,10 +828,13 @@ function Previewer.nvim_server:cmdline(_)
       -- Visible failure beats a silently empty preview pane; show the
       -- target address byte-escaped so invisible junk (\r, ANSI, ...) can't
       -- hide (pipe names never contain such bytes).
-      return "echo " .. libuv.shellescape("screenshot not ready: " .. utils.escape_invisible(addr)
-            .. " -> " .. screenshot)
+      return {
+        cmd = "echo " .. libuv.shellescape("screenshot not ready: " .. utils.escape_invisible(addr)
+              .. " -> " .. screenshot),
+        cleanup = cleanup,
+      }
     end
-    return wait .. pager:format(shot)
+    return { cmd = wait .. pager:format(shot), cleanup = cleanup }
   end
   return { fn = act, type = "cmd", field_index = "{} {q}" }
 end

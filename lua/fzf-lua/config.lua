@@ -406,6 +406,17 @@ function M.normalize_opts(opts, globals, __resume_key) ---@diagnostic disable
     extend_opts(M.globals, k)
   end
 
+  -- Resolve callable entry_separator before fzf_opts (some providers choose
+  -- their separator from the effective command after merging globals)
+  if type(opts.entry_separator) == "function" then
+    opts.entry_separator = opts.entry_separator(opts)
+  end
+
+  -- Resolve callable fzf_opts (e.g. separator-dependent default delimiters)
+  for k, v in pairs(opts.fzf_opts) do
+    if type(v) == "function" then opts.fzf_opts[k] = v(opts) end
+  end
+
   -- backward compat: no-value flags should be set to `true`, in the past these
   -- would be set to an empty string which would now translate into a shell escaped
   -- string as we automatically shell escape all fzf_opts
@@ -1011,7 +1022,8 @@ function M.normalize_opts(opts, globals, __resume_key) ---@diagnostic disable
         or opts.path_shorten
         or opts.formatter
         or opts.multiline
-        or opts.rg_glob)
+        or opts.rg_glob
+        or (opts.fn_transform_cmd and not opts.__live_native))
   then
     opts.fn_transform = opts.fn_transform == nil
         and [[return require("fzf-lua.make_entry").file]]
