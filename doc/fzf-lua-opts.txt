@@ -1,4 +1,4 @@
-*fzf-lua-opts.txt*      For Neovim >= 0.9.0      Last change: 2026 November 24
+*fzf-lua-opts.txt*      For Neovim >= 0.9.0      Last change: 2026 December 29
 
 ==============================================================================
 Table of Contents                             *fzf-lua-opts-table-of-contents*
@@ -231,6 +231,15 @@ globals.debug                                     *fzf-lua-opts-globals.debug*
 Type: `string[]`, Default: `(boolean|integer|"v"|"verbose")`
 
 Enable debug mode (output debug prints).
+
+
+                                                                              
+globals.entry_separator                 *fzf-lua-opts-globals.entry_separator*
+
+Type: `string`, Default: `"\31:"`
+
+Separator between entry fields (`file`, `line`, `column`, `text`). Defaults to
+`"\31:"`; set to `":"` to restore the legacy colon format.
 
 
                                                                               
