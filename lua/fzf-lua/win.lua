@@ -940,7 +940,7 @@ function FzfWin:setup_autocmds()
   self:on("WinClosed", function() self:close() end)
   -- Workaround for using `:wqa` with "hide"
   -- https://github.com/neovim/neovim/issues/14061
-  self:on("ExitPre", function() self:close() end, true)
+  self:on("ExitPre", function() self:close(nil, nil, api.nvim_get_current_win()) end, true)
   self:on("WinScrolled", function()
     if not vim.v.event[tostring(self.preview_winid)] then return end
     self:update_preview_scrollbar()
@@ -1228,13 +1228,45 @@ local stopinsert = function(ctx)
   })
 end
 
+-- Closing the target of :qall in ExitPre silently cancels the quit. Detach
+-- its buffer so the terminal can still be killed before :wqa checks jobs.
+---@param winid integer
+---@param winrest? function
+local function keep_exit_window(winid, winrest)
+  local tmp = api.nvim_create_buf(false, true)
+  vim.bo[tmp].bufhidden = "wipe"
+  utils.win_set_buf_noautocmd(winid, tmp)
+  local function cleanup()
+    if api.nvim_win_is_valid(winid) and api.nvim_win_get_buf(winid) == tmp then
+      pcall(api.nvim_win_close, winid, true)
+      if winrest then winrest() end
+    end
+  end
+  -- Another ExitPre handler can run scheduled callbacks via vim.wait().
+  if fn.exists("##SafeState") == 1 then
+    api.nvim_create_autocmd("SafeState", { once = true, callback = cleanup })
+  else
+    -- Older Neovim lacks SafeState. Wait until autocommands have returned.
+    local function after_autocmds()
+      if fn.expand("<abuf>") ~= "" then
+        vim.defer_fn(after_autocmds, 10)
+      else
+        cleanup()
+      end
+    end
+    vim.schedule(after_autocmds)
+  end
+end
+
 ---@param fzf_bufnr? integer
 ---@param hide? boolean
-function FzfWin:close(fzf_bufnr, hide)
+---@param exit_winid? integer Window that must remain valid during ExitPre
+function FzfWin:close(fzf_bufnr, hide, exit_winid)
   -- When a window is reused, (e.g. open any fzf-lua interface, press <C-\-n> and run
   -- ":FzfLua") `FzfWin:set_tmp_buffer()` will call `nvim_buf_delete` on the original
   -- fzf terminal buffer which will terminate the fzf process and trigger the call to
   -- `fzf_win:close()` within `core.fzf()`. We need to avoid the close in this case.
+  if _self ~= self then return end
   if self.closing or (fzf_bufnr and fzf_bufnr ~= self.fzf_bufnr) then return end
   self.closing = true -- prevents race condition
   -- we restore normal mode before exiting fzf due toma neovim bug? whereas
@@ -1242,6 +1274,14 @@ function FzfWin:close(fzf_bufnr, hide)
   -- even if the target window was in normal terminal mode (#2054 #2419)
   local ctx = utils.__CTX() or {}
   stopinsert(ctx)
+  if exit_winid and (exit_winid == self.preview_winid or exit_winid == self.fzf_winid)
+    and self.src_winid and api.nvim_win_is_valid(self.src_winid) then
+    api.nvim_set_current_win(self.src_winid)
+  end
+  if exit_winid and exit_winid == self.preview_winid then
+    keep_exit_window(exit_winid)
+    self.preview_winid = nil
+  end
   if self.fzf_winid and api.nvim_win_is_valid(self.fzf_winid) then
     -- restore the original last window
     restore_lastwin(ctx.winid, ctx.last_winid)
@@ -1261,6 +1301,9 @@ function FzfWin:close(fzf_bufnr, hide)
       end
       -- also restore the original alternate buffer
       restore_altbuf(ctx.alt_bufnr)
+    elseif exit_winid and self.fzf_winid == exit_winid then
+      keep_exit_window(exit_winid, self.on_closes.winrest)
+      self.on_closes.winrest = nil
     else
       pcall(api.nvim_win_close, self.fzf_winid, true)
     end
