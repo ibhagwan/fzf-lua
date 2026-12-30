@@ -375,6 +375,69 @@ T["win"]["hide"]["nohidden"] = function()
   })
 end
 
+T["win"]["ExitPre"] = new_set()
+
+for _, cmd in ipairs({ "qa!", "wqa" }) do
+  T["win"]["ExitPre"]["quits with an active picker using :" .. cmd] = function()
+    local file, marker = vim.fn.tempname(), vim.fn.tempname()
+    vim.fn.writefile({ "original" }, file)
+    child.cmd("edit " .. vim.fn.fnameescape(file))
+    set_lines({ "edited" })
+    exec_lua([[FzfLua.files({ previewer = false })]])
+    child.wait_until(function() return child.lua_get([[_G._fzf_load_called]]) == true end)
+    eq(child.bo.buftype, "terminal")
+    exec_lua(function()
+      -- A later ExitPre handler can run scheduled callbacks before Neovim
+      -- checks whether the window being quit still exists.
+      vim.api.nvim_create_autocmd("ExitPre", {
+        callback = function() vim.wait(40, function() return false end, 5) end,
+      })
+      vim.api.nvim_create_autocmd("VimLeave", {
+        callback = function() vim.fn.writefile({ tostring(vim.v.exiting) }, marker) end,
+      })
+    end)
+    local job = child.job
+    if not job then error("child.job is nil before :" .. cmd) end
+    local job_id = job.id ---@type integer
+    child.api_notify.nvim_command(cmd)
+    local statuses = vim.fn.jobwait({ job_id }, 3000)
+    local status = statuses[1]
+    -- An already reaped job (-3) alone doesn't establish a clean exit.
+    eq(status == 0 or status == -3, true)
+    eq(vim.fn.readfile(marker), { "0" })
+    eq(vim.fn.readfile(file, "b"), { cmd == "wqa" and "edited" or "original", "" })
+  end
+end
+
+for _, kind in ipairs({ "float", "split" }) do
+  T["win"]["ExitPre"]["restores the layout after refused :qa from a " .. kind] = function()
+    if kind == "split" then child.cmd("aboveleft 5new") end
+    set_lines({ "unsaved" })
+    local layout = child.fn.winrestcmd()
+    local win = child.api.nvim_get_current_win()
+    local wins = child.api.nvim_list_wins()
+    child.FzfLua.files({
+      previewer = false,
+      winopts = {
+        split = kind == "split" and "belowright new" or nil,
+        on_close = function() _G._close_win = vim.api.nvim_get_current_win() end,
+      },
+    })
+    child.wait_until(function() return child.lua_get([[_G._fzf_load_called]]) == true end)
+    eq(child.bo.buftype, "terminal")
+    child.cmd("silent! qa")
+    local code = child.v.errmsg:match("E%d+")
+    child.v.errmsg = ""
+    eq(code == "E37" or code == "E162", true)
+    child.wait_until(function() return #child.api.nvim_list_wins() == #wins end)
+    eq(child.api.nvim_list_wins(), wins)
+    eq(child.fn.winrestcmd(), layout)
+    eq(child.lua_get([[_G._close_win]]), win)
+    eq(child.bo.modified, true)
+    eq(get_lines(), { "unsaved" })
+  end
+end
+
 T["win"]["keymap"] = new_set({ n_retry = not helpers.IS_LINUX() and 5 or nil })
 
 T["win"]["keymap"]["no error"] = new_set({
