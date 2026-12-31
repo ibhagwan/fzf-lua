@@ -100,7 +100,8 @@ M.sessions = function(opts)
 
   local function add(session, depth)
     local active = focused and focused.id == session.id and "→ " or "  "
-    local name = session.config and session.config.name or "[unnamed session]"
+    local name = tostring(session.config and session.config.name or "[unnamed session]")
+    name = utils.strip_ansi_coloring(name):gsub("[\r\n]+", " ")
     local label = ("%s%s%s: %s"):format(active, string.rep("  ", depth), tostring(session.id), name)
     entries[#entries + 1] = label
     sessions[label] = session
@@ -136,8 +137,14 @@ M.sessions = function(opts)
   opts.actions = {
     ["enter"] = function(selected, _)
       local session = selected and sessions[selected[1]]
-      if session then
-        _dap.set_session(session)
+      if not session then return end
+      if session.closed then
+        utils.info("DAP session is no longer active.")
+        return
+      end
+      _dap.set_session(session)
+      if session.current_frame then
+        _dap.focus_frame()
       end
     end,
   }

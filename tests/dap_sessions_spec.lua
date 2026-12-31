@@ -7,13 +7,20 @@ local dap_state = {
   focused = nil,
   selected = nil,
   frame_focused = false,
+  events = {},
 }
 
 package.loaded.dap = {
   sessions = function() return dap_state.sessions end,
   session = function() return dap_state.focused end,
-  set_session = function(session) dap_state.selected = session end,
-  focus_frame = function() dap_state.frame_focused = true end,
+  set_session = function(session)
+    dap_state.selected = session
+    dap_state.events[#dap_state.events + 1] = "set_session"
+  end,
+  focus_frame = function()
+    dap_state.frame_focused = true
+    dap_state.events[#dap_state.events + 1] = "focus_frame"
+  end,
 }
 
 local provider = require("fzf-lua.providers.dap")
@@ -37,12 +44,22 @@ local function run(opts)
   return ret, captured, infos
 end
 
+local function enter(captured, entry)
+  local infos = {}
+  utils.info = function(msg) infos[#infos + 1] = msg end
+  local ok, err = pcall(captured.opts.actions.enter, { entry })
+  utils.info = orig_info
+  if not ok then error(err) end
+  return infos
+end
+
 describe("dap_sessions", function()
   before_each(function()
     dap_state.sessions = {}
     dap_state.focused = nil
     dap_state.selected = nil
     dap_state.frame_focused = false
+    dap_state.events = {}
   end)
 
   it("lists sessions as a sorted tree and switches the selected session", function()
@@ -70,9 +87,56 @@ describe("dap_sessions", function()
     })
     eq(captured.opts.fzf_opts["--no-multi"], true)
 
-    captured.opts.actions.enter({ captured.entries[2] })
+    enter(captured, captured.entries[2])
     eq(dap_state.selected, child_a)
     eq(dap_state.frame_focused, false)
+  end)
+
+  it("focuses the current frame when the selected session has one", function()
+    local session = {
+      id = 10,
+      config = { name = "root" },
+      current_frame = { id = 1 },
+    }
+    dap_state.sessions = { [10] = session }
+
+    local _, captured = run()
+    enter(captured, captured.entries[1])
+    eq(dap_state.selected, session)
+    eq(dap_state.events, { "set_session", "focus_frame" })
+  end)
+
+  it("sanitizes newlines in session names", function()
+    local session = { id = 10, config = { name = "first\r\nsecond" } }
+    dap_state.sessions = { [10] = session }
+
+    local _, captured = run()
+    eq(captured.entries, { "  10: first second" })
+
+    enter(captured, captured.entries[1])
+    eq(dap_state.selected, session)
+  end)
+
+  it("strips ANSI codes from session names so selection matches", function()
+    local session = { id = 10, config = { name = "\27[31mred\27[0m" } }
+    dap_state.sessions = { [10] = session }
+
+    local _, captured = run()
+    eq(captured.entries, { "  10: red" })
+
+    enter(captured, captured.entries[1])
+    eq(dap_state.selected, session)
+  end)
+
+  it("does not switch to a session closed while the picker was open", function()
+    local session = { id = 10, config = { name = "root" } }
+    dap_state.sessions = { [10] = session }
+
+    local _, captured = run()
+    session.closed = true
+    local infos = enter(captured, captured.entries[1])
+    eq(dap_state.selected, nil)
+    eq(infos, { "DAP session is no longer active." })
   end)
 
   it("info messages when there are no active sessions", function()
