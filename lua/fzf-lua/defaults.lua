@@ -897,6 +897,9 @@ M.defaults.git = {
   ---@field cmd_add? string[]
   ---Shell command used to delete a branch.
   ---@field cmd_del? string[]
+  ---Preview command; `{1}` is replaced with a shell-quoted branch name and
+  ---must remain unquoted in the template.
+  ---@field preview? string
   branches = {
     cmd        = [[git branch --all --color -vv ]]
       .. [[--sort=-committerdate --sort=refname:rstrip=-2 --sort=-HEAD]],

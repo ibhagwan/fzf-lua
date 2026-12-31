@@ -6,6 +6,12 @@ local libuv = require("fzf-lua.libuv")
 local eq = assert.are.equal
 local same = assert.are.same
 
+-- Vim's expand() normalizes path separators on Windows (backslash vs slash), so compare
+-- paths with a single separator convention.
+local function norm_sep(s)
+  return (s:gsub("\\", "/"))
+end
+
 describe("Testing libuv module", function()
   it("is_escaped (posix)", function()
     assert.is.False(libuv.is_escaped([[]], false))
@@ -379,6 +385,67 @@ describe("Testing libuv module", function()
     vim.api.nvim_set_current_win(curwin)
     vim.api.nvim_win_close(splitwin, true)
     FzfLua.utils.send_ctrl_c()
+  end)
+
+  it("expand does not execute backtick shell commands", function()
+    local marker = vim.fn.tempname()
+    local payload = "`touch " .. marker .. "`"
+    local expanded = libuv.expand(payload)
+    local stat = vim.uv.fs_stat(marker)
+    vim.fn.delete(marker)
+    eq(norm_sep(payload), norm_sep(expanded))
+    eq(nil, stat)
+  end)
+
+  it("expand resolves tilde but leaves shell and glob syntax literal", function()
+    local marker = vim.fn.tempname()
+    local expanded = libuv.expand("~/`touch " .. marker .. "`")
+    local stat = vim.uv.fs_stat(marker)
+    vim.fn.delete(marker)
+    eq(norm_sep(vim.fn.expand("~") .. "/`touch " .. marker .. "`"), norm_sep(expanded))
+    eq(nil, stat)
+    eq("file[2-1].ext", libuv.expand("file[2-1].ext"))
+    eq("p%q", libuv.expand("p%q"))
+    eq("h#i", libuv.expand("h#i"))
+    if not helpers.IS_WIN() then
+      eq("~\\dir", libuv.expand("~\\dir"))
+    end
+  end)
+
+  it("shellescape uses POSIX sh quoting regardless of shell", function()
+    helpers.SKIP_IF_WIN()
+    local orig = vim.o.shell
+    vim.o.shell = "/usr/bin/fish"
+    local ok, escaped = pcall(libuv.shellescape, [[x'`touch${IFS}marker`]])
+    vim.o.shell = orig
+    assert.is.True(ok)
+    eq([['x'\''`touch${IFS}marker`']], escaped)
+  end)
+
+  it("expand expands environment variables without executing their value", function()
+    local var = "FZF_LUA_TEST_EXPAND_VAR"
+    local marker = vim.fn.tempname()
+    vim.env[var] = "some/dir"
+    eq(norm_sep("some/dir/x"), norm_sep(libuv.expand("$" .. var .. "/x")))
+    eq(norm_sep("some/dir/x"), norm_sep(libuv.expand("${" .. var .. "}/x")))
+    if vim.env.HOME then
+      eq(norm_sep(vim.env.HOME .. "/x"), norm_sep(libuv.expand("$HOME/x")))
+    end
+    vim.env[var] = "~/literal"
+    eq(norm_sep("~/literal"), norm_sep(libuv.expand("$" .. var)))
+    vim.env[var] = "value"
+    eq(norm_sep(vim.fn.expand("~") .. "/value"), norm_sep(libuv.expand("~/$" .. var)))
+    vim.env[var] = "`touch " .. marker .. "`"
+    local expanded = libuv.expand("$" .. var)
+    local stat = vim.uv.fs_stat(marker)
+    vim.env[var] = nil
+    vim.fn.delete(marker)
+    eq(norm_sep("`touch " .. marker .. "`"), norm_sep(expanded))
+    eq(nil, stat)
+    eq(norm_sep("routes/$" .. var .. ".tsx"), norm_sep(libuv.expand("routes/$" .. var .. ".tsx")))
+    eq(
+      norm_sep("routes/${" .. var .. "}.tsx"), norm_sep(libuv.expand("routes/${" .. var .. "}.tsx"))
+    )
   end)
 
   it("serialize/deserialize with shared function reference", function()
