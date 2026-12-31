@@ -381,6 +381,7 @@ Fzf-Lua conveniently comes with a VS-Code like picker by default
 | -------------------- | ------------------------------------ |
 | `dap_commands`       | list,run `nvim-dap` builtin commands |
 | `dap_configurations` | list,run debug configurations        |
+| `dap_sessions`       | list,switch active debug sessions    |
 | `dap_breakpoints`    | list,delete breakpoints              |
 | `dap_variables`      | active session variables             |
 | `dap_frames`         | active session jump to frame         |

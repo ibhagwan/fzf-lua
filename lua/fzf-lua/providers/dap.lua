@@ -85,6 +85,66 @@ M.configurations = function(opts)
   return core.fzf_exec(entries, opts)
 end
 
+---@param opts fzf-lua.config.DapSessions|{ }?
+---@return thread?, string?, table?
+M.sessions = function(opts)
+  if not dap() then return end
+
+  ---@type fzf-lua.config.DapSessions
+  opts = config.normalize_opts(opts, "dap.sessions")
+  if not opts then return end
+
+  local entries = {}
+  local sessions = {}
+  local focused = _dap.session()
+
+  local function add(session, depth)
+    local active = focused and focused.id == session.id and "→ " or "  "
+    local name = session.config and session.config.name or "[unnamed session]"
+    local label = ("%s%s%s: %s"):format(active, string.rep("  ", depth), tostring(session.id), name)
+    entries[#entries + 1] = label
+    sessions[label] = session
+  end
+
+  local function sorted_sessions(tbl)
+    local ret = {}
+    for _, session in pairs(tbl or {}) do
+      ret[#ret + 1] = session
+    end
+    table.sort(ret, function(a, b)
+      return (a.id or 0) < (b.id or 0)
+    end)
+    return ret
+  end
+
+  local function add_tree(session, depth)
+    add(session, depth)
+    for _, child in ipairs(sorted_sessions(session.children)) do
+      add_tree(child, depth + 1)
+    end
+  end
+
+  for _, session in ipairs(sorted_sessions(_dap.sessions())) do
+    add_tree(session, 0)
+  end
+
+  if #entries == 0 then
+    utils.info("No active DAP session.")
+    return
+  end
+
+  opts.actions = {
+    ["enter"] = function(selected, _)
+      local session = selected and sessions[selected[1]]
+      if session then
+        _dap.set_session(session)
+      end
+    end,
+  }
+
+  return core.fzf_exec(entries, opts)
+end
+
 ---@param opts fzf-lua.config.DapBreakpoints|{ }?
 ---@return thread?, string?, table?
 M.breakpoints = function(opts)
