@@ -2239,6 +2239,7 @@ M.defaults.tmux = {
 ---@class fzf-lua.config.DapBase: fzf-lua.config.Base
 ---@field commands fzf-lua.config.DapCommands
 ---@field configurations fzf-lua.config.DapConfigurations
+---@field sessions fzf-lua.config.DapSessions
 ---@field variables fzf-lua.config.DapVariables
 ---@field frames fzf-lua.config.DapFrames
 ---@field breakpoints fzf-lua.config.DapBreakpoints
@@ -2252,6 +2253,9 @@ M.defaults.dap = {
   ---DAP configurations.
   ---@class fzf-lua.config.DapConfigurations: fzf-lua.config.DapBase
   configurations = { fzf_opts = { ["--no-multi"] = true } },
+  ---DAP active sessions.
+  ---@class fzf-lua.config.DapSessions: fzf-lua.config.DapBase
+  sessions = { fzf_opts = { ["--no-multi"] = true } },
   ---DAP active session variables.
   ---@class fzf-lua.config.DapVariables: fzf-lua.config.DapBase
   variables = { fzf_opts = { ["--no-multi"] = true } },

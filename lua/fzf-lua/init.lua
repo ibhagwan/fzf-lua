@@ -374,6 +374,7 @@ local lazyloaded_modules = {
   diagnostics_workspace = { "fzf-lua.providers.diagnostic", "all" },
   dap_commands = { "fzf-lua.providers.dap", "commands" },
   dap_configurations = { "fzf-lua.providers.dap", "configurations" },
+  dap_sessions = { "fzf-lua.providers.dap", "sessions" },
   dap_breakpoints = { "fzf-lua.providers.dap", "breakpoints" },
   dap_variables = { "fzf-lua.providers.dap", "variables" },
   dap_frames = { "fzf-lua.providers.dap", "frames" },
