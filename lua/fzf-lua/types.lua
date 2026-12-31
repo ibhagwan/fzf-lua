@@ -408,7 +408,7 @@ FzfLua.zoxide = require("fzf-lua.providers.files").zoxide
 ---@field set_autoclose fun(autoclose: vim.NIL): nil
 ---@field autoclose fun(): any
 ---@field redraw fun(): nil
----@field close fun(fzf_bufnr: integer?, hide: boolean?): nil
+---@field close fun(fzf_bufnr: integer?, hide: boolean?, exit_winid: integer?): nil
 ---@field hide fun(): nil
 ---@field unhide fun(): true?
 ---@field toggle_fullscreen fun(): nil
