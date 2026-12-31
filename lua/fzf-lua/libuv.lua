@@ -1067,13 +1067,9 @@ M.is_escaped = function(s, is_win)
   return m ~= nil
 end
 
--- our own version of vim.fn.shellescape compatible with fish shells
---   * don't double-escape '\' (#340)
---   * if possible, replace surrounding single quote with double
--- from ':help shellescape':
---    If 'shell' contains "fish" in the tail, the "\" character will
---    be escaped because in fish it is used as an escape character
---    inside single quotes.
+-- Shell escaping for fzf-lua command strings: POSIX `sh` single-quote
+-- escaping on Unix, independent of the user's `shell` option, because
+-- fzf-lua launches fzf and libuv commands via `sh -c` with `SHELL=sh`.
 --
 -- for windows, we assume we want to keep all quotes as literals
 -- to avoid the quotes being stripped when run from fzf actions
@@ -1189,29 +1185,8 @@ M.shellescape = function(s, win_style)
       return s
     end
   end
-  local shell = vim.o.shell
-  if not shell or not shell:match("fish$") then
-    return vim.fn.shellescape(s)
-  else
-    local ret = nil
-    vim.o.shell = "sh"
-    if s and not s:match([["]]) and not s:match([[\]]) then
-      -- if the original string does not contain double quotes,
-      -- replace surrounding single quote with double quotes,
-      -- temporarily replace all single quotes with double
-      -- quotes and restore after the call to shellescape.
-      -- NOTE: we use '({s:gsub(...)})[1]' to extract the
-      -- modified string without the multival # of changes,
-      -- otherwise the number will be sent to shellescape
-      -- as {special}, triggering an escape for ! % and #
-      ret = vim.fn.shellescape(({ s:gsub([[']], [["]]) })[1])
-      ret = [["]] .. ret:gsub([["]], [[']]):sub(2, #ret - 1) .. [["]]
-    else
-      ret = vim.fn.shellescape(s)
-    end
-    vim.o.shell = shell
-    return ret
-  end
+  -- POSIX sh single-quote escaping: `'` -> `'\''`
+  return "'" .. s:gsub("'", "'\\''") .. "'"
 end
 
 -- Parse a `cmd.exe` command line fragment into argv values, exactly as
@@ -1440,14 +1415,77 @@ M.escape_fzf = function(s, fzf_version, is_win)
   return ret
 end
 
--- `vim.fn.escape`
--- (1) On *NIX: double the backslashes as they will be reduced by expand
--- (2) ... other issues we will surely find with special chars
-M.expand = function(s)
-  if not _is_win then
-    s = s:gsub([[\]], [[\\]])
+-- Expand `$VAR` and `${VAR}` from the environment literally, without
+-- recursively expanding the substituted value or running shell syntax.
+local function expand_env_vars(s)
+  local out = {}
+  local i = 1
+  while i <= #s do
+    local c = s:sub(i, i)
+    if c == "$" then
+      local name, next_i
+      if s:sub(i + 1, i + 1) == "{" then
+        local close = s:find("}", i + 2, true)
+        local candidate = close and s:sub(i + 2, close - 1)
+        if candidate and candidate:match("^[%a_][%w_]*$") then
+          name, next_i = candidate, close + 1
+        end
+      else
+        local candidate = s:match("^([%a_][%w_]*)", i + 1)
+        if candidate then
+          name, next_i = candidate, i + 1 + #candidate
+        end
+      end
+      if name and next_i then
+        local value = vim.env[name]
+        out[#out + 1] = value ~= nil and value or s:sub(i, next_i - 1)
+        i = next_i
+      else
+        out[#out + 1] = c
+        i = i + 1
+      end
+    else
+      out[#out + 1] = c
+      i = i + 1
+    end
   end
-  return vim.fn.expand(s)
+  return table.concat(out)
+end
+
+-- Resolve a leading `~` / `~user` without passing the rest of the path through
+-- `expand()`, which would execute backticks, evaluate `={expr}`, substitute
+-- `%`/`#` and interpret globs (and still errors on `[...]` on Windows).
+-- Returns the resolved prefix separately so environment variables are only
+-- expanded in the original suffix and never inside the resolved home path.
+local function split_tilde(s)
+  if s:sub(1, 1) ~= "~" then return nil, s end
+  -- `\` ends the tilde prefix only on Windows; on POSIX it is a literal
+  -- filename character.
+  local pattern = _is_win and "^(~[^/\\]*)(.*)$" or "^(~[^/]*)(.*)$"
+  local prefix, rest = s:match(pattern)
+  if not prefix or not prefix:match("^~[%w_%.%-%+]*$") then return nil, s end
+  local expanded = vim.fn.expand(prefix)
+  if expanded == prefix then return nil, s end
+  return expanded, rest
+end
+
+-- Safe wrapper around `vim.fn.expand` for paths coming from the filesystem,
+-- git, or the jumplist (never user-typed command syntax). Only a validated
+-- leading tilde in the original input and environment variables in the
+-- original suffix are expanded; substituted environment values and the
+-- resolved tilde prefix stay literal, and Windows separator normalization
+-- matches the old behavior.
+M.expand = function(s)
+  if type(s) ~= "string" then return s end
+  local prefix, rest = split_tilde(s)
+  s = expand_env_vars(rest)
+  if prefix then
+    s = prefix .. s
+  end
+  if _is_win then
+    s = s:gsub("/", "\\")
+  end
+  return s
 end
 
 return M

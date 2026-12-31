@@ -460,7 +460,17 @@ M.branches = function(opts)
         items[1] = items[1]:gsub("%(no.-%)", " ")
       end
       local branch = assert(items[1]:match("^[%*+]*[%s]*[(]?([^%s)]+)"))
-      return (preview:gsub("{.*}", branch))
+      -- Escape the branch name for the shell and use a function replacement
+      -- so `%` in a branch name isn't interpreted as a gsub back-reference.
+      local escaped = libuv.shellescape(branch)
+      -- Consume one matching pair of quotes around the placeholder: the
+      -- escaped branch already carries its own quoting. This keeps existing
+      -- `"{1}"` / `'{1}'` templates working without double-quoting or breaking
+      -- out of the template quotes. `{1}` is substituted pre-quoted and must
+      -- remain unquoted in `git_branches.preview` (including inside larger
+      -- quoted strings).
+      local pattern = "([\"']?){.*}%1"
+      return (preview:gsub(pattern, function() return escaped end))
     end, opts, "{}")
   end
   return git_cmd(opts)
