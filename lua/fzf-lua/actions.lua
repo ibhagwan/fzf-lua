@@ -255,9 +255,7 @@ M.vimcmd_entry = function(vimcmd, selected, opts, bufedit)
       -- Something is not right, goto next entry
       if not fullpath then return end
       if not path.is_absolute(fullpath) then
-        -- cwd priority is first user supplied, then original call cwd
-        -- technically we should never get to the `uv.cwd()` fallback
-        fullpath = path.join({ opts.cwd or opts._cwd or utils.cwd(), fullpath })
+        fullpath = path.join({ utils.cwd(opts), fullpath })
       end
       -- Always open files relative to the current win/tab cwd (#1854)
       -- We normalize the path or Windows will fail with directories starting
@@ -431,7 +429,7 @@ M.file_switch = function(selected, opts)
     -- Search for the current entry's filepath in buffer list
     local fullpath = assert(entry.path)
     if not path.is_absolute(fullpath) then
-      fullpath = path.join({ opts.cwd or utils.cwd(), fullpath })
+      fullpath = path.join({ utils.cwd(opts), fullpath })
     end
     for _, b in ipairs(vim.api.nvim_list_bufs()) do
       local bname = vim.api.nvim_buf_get_name(b)
@@ -1149,7 +1147,7 @@ end
 local git_exec = function(selected, opts, cmd, silent)
   local success
   for _, e in ipairs(selected) do
-    local file = path.relative_to(assert(path.entry_to_file(e, opts).path), opts.cwd)
+    local file = path.relative_to(assert(path.entry_to_file(e, opts).path), utils.cwd(opts))
     local _cmd = vim.deepcopy(cmd)
     table.insert(_cmd, file)
     local output, rc = utils.io_systemlist(_cmd)
@@ -1279,6 +1277,7 @@ end
 M.grep_lgrep = function(_, opts)
   opts.__ACT_TO({
     resume = true,
+    _cwd = opts._cwd,
     -- different lookup key for grep|lgrep_curbuf
     __resume_key = opts.__resume_key,
     rg_glob = opts.rg_glob or opts.__call_opts.rg_glob,
@@ -1291,7 +1290,7 @@ M.grep_lgrep = function(_, opts)
 end
 
 M.sym_lsym = function(_, opts)
-  opts.__ACT_TO({ resume = true })
+  opts.__ACT_TO({ resume = true, _cwd = opts._cwd })
 end
 
 -- NOTE: not used, left for backward compat
@@ -1305,6 +1304,7 @@ M.toggle_flag = function(_, opts)
     resume = true,
   }, opts.__call_opts or {}
   )
+  if opts._cwd then o._cwd = opts._cwd end
   opts.__call_fn(o)
 end
 
@@ -1314,6 +1314,7 @@ M.toggle_opt = function(opts, opt_name)
   -- opts.__call_opts[opt_name] = not opts[opt_name]
   local o = vim.tbl_deep_extend("keep", { resume = true }, opts.__call_opts or {})
   o[opt_name] = not opts[opt_name]
+  if opts._cwd then o._cwd = opts._cwd end
   opts.__call_fn(o)
 end
 

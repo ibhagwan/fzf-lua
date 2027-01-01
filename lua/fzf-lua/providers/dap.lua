@@ -168,7 +168,7 @@ M.breakpoints = function(opts)
   end
 
   -- display relative paths by default
-  if opts.cwd == nil then opts.cwd = utils.cwd() end
+  if opts.cwd == nil then opts.cwd = utils.cwd(opts) end
 
   local contents = function(cb)
     coroutine.wrap(function()

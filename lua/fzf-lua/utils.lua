@@ -879,8 +879,15 @@ function M.tointeger(x)
   end
 end
 
+---Return the picker cwd when `opts` is passed, otherwise the current runtime
+---effective cwd.
+---@param opts? { cwd?: string, _cwd?: string }
 ---@return string
-function M.cwd()
+function M.cwd(opts)
+  if opts then
+    if type(opts.cwd) == "string" and #opts.cwd > 0 then return opts.cwd end
+    if type(opts._cwd) == "string" and #opts._cwd > 0 then return opts._cwd end
+  end
   return (assert(uv.cwd()))
 end
 

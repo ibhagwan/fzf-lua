@@ -706,7 +706,7 @@ local normalize_lsp_opts = function(opts, cfg, __resume_key)
 
   -- required for relative paths presentation
   if not opts.cwd or #opts.cwd == 0 then
-    opts.cwd = utils.cwd()
+    opts.cwd = utils.cwd(opts)
   elseif opts.cwd_only == nil then
     opts.cwd_only = true
   end

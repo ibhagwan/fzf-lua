@@ -763,6 +763,7 @@ M.defaults.git = {
         fn = function(s, _o)
           if not s[1] then return FzfLua.utils.fzf_exit() end
           local o = vim.deepcopy(_o.__call_opts)
+          if _o._cwd then o._cwd = _o._cwd end
           o["__pos_" .. FzfLua.get_info().cmd] = tonumber(s[2])
           o.file = FzfLua.path.entry_to_file(s[1], _o)
             .path
@@ -776,6 +777,7 @@ M.defaults.git = {
       ["ctrl-q"] = {
         fn = function(s, _o)
           local o = vim.deepcopy(_o.__call_opts)
+          if _o._cwd then o._cwd = _o._cwd end
           o["__pos_" .. FzfLua.get_info().cmd] = tonumber(s[2])
           FzfLua.git_commits(o)
         end,
@@ -814,7 +816,11 @@ M.defaults.git = {
     _headers          = { "cwd", "actions" },
     actions           = {
       ["ctrl-q"] = {
-        fn = function(_, _o) FzfLua.git_diff(vim.deepcopy(_o.__call_opts)) end,
+        fn = function(_, _o)
+          local o = vim.deepcopy(_o.__call_opts)
+          if _o._cwd then o._cwd = _o._cwd end
+          FzfLua.git_diff(o)
+        end,
         reuse = true,
         header = "git diff",
       },
@@ -834,6 +840,7 @@ M.defaults.git = {
         fn = function(s, _o)
           if not s[1] then return FzfLua.utils.fzf_exit() end
           local o = vim.deepcopy(_o.__call_opts)
+          if _o._cwd then o._cwd = _o._cwd end
           o.ref = s[1]:match("[^ ]+")
           o.ref1 = o.ref .. "~"
           o["__pos_" .. FzfLua.get_info().cmd] = tonumber(s[2])

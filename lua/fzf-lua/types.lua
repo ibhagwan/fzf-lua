@@ -78,6 +78,7 @@ local FzfLua = require("fzf-lua")
 ---@field silent? boolean|integer
 ---@field cmd? string|string[]
 ---@field cwd? string
+---@field _cwd? string
 ---@field cwd_only? boolean
 ---@field stdout? boolean
 ---@field stderr? boolean

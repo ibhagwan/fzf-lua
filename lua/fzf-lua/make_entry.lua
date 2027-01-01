@@ -250,8 +250,9 @@ end
 
 ---@param paths string[]
 ---@param globs? string[]
+---@param cwd? string
 ---@return string[]
-local glob_filter = function(paths, globs)
+local glob_filter = function(paths, globs, cwd)
   -- globpath() is very slow
   local matchers
   if not globs or not vim.regex then return paths end
@@ -262,7 +263,8 @@ local glob_filter = function(paths, globs)
   -- matchers = vim.tbl_map(vim.F.nil_wrap(vim.glob.to_lpeg), globs)
   if #matchers == 0 then return paths end
   return vim.tbl_filter(function(p)
-    local stat = vim.uv.fs_stat(p) -- "--iglob" can filter directory correctly
+    local stat_path = cwd and not path.is_absolute(p) and path.join({ cwd, p }) or p
+    local stat = vim.uv.fs_stat(stat_path) -- "--iglob" can filter directory correctly
     return (stat and stat.type == "directory") or
         ---@diagnostic disable-next-line: redundant-parameter, call-non-callable
         vim.iter(matchers):all(function(m) return m:match_str(p) end)
@@ -544,6 +546,7 @@ end
 ---@param no_esc? boolean|number
 ---@return string?
 M.get_grep_cmd = function(opts, search_query, no_esc)
+  local cwd = utils.cwd(opts)
   opts = _G._fzf_lua_is_headless and setmetatable(vim.deepcopy(opts), { __index = opts2 }) or opts
   local live_query = opts.is_live and not opts.__live_launch
   if opts.raw_cmd and #opts.raw_cmd > 0 then
@@ -686,9 +689,9 @@ M.get_grep_cmd = function(opts, search_query, no_esc)
     -- the cwd, this is by design for perf reasons as having to deal with full paths
     -- will result in more code rouets taken in `make_entry.file`
     for i, p in ipairs(search_paths) do
-      search_paths[i] = path.relative_to(path.normalize(p), utils.cwd())
+      search_paths[i] = path.relative_to(path.normalize(p), cwd)
     end
-    search_paths = opts.rg_glob and glob_filter(search_paths, globs) or search_paths
+    search_paths = opts.rg_glob and glob_filter(search_paths, globs, cwd) or search_paths
     search_path = table.concat(vim.tbl_map(libuv.shellescape, search_paths), " ")
     if is_grep then
       -- grep requires adding `-r` to command as paths can be either file or directory
@@ -865,7 +868,7 @@ M.preprocess = function(opts)
   opts.cmd = M.fix_windows_cmd(opts.cmd)
 
   if opts.cwd_only and not opts.cwd then
-    opts.cwd = utils.cwd()
+    opts.cwd = utils.cwd(opts)
   end
 
   if opts.file_icons then
@@ -1087,19 +1090,20 @@ M.file = function(x, opts)
   if opts.render_crlf then
     filepath = path.render_crlf(filepath)
   end
+  local base_cwd = utils.cwd(opts)
   if opts.absolute_path then
     -- make path absolute
     if not path.is_absolute(filepath) then
-      filepath = path.join({ opts.cwd or utils.cwd(), filepath })
+      filepath = path.join({ base_cwd, filepath })
     end
   else
     -- make path relative
-    filepath = path.relative_to(filepath, opts.cwd or utils.cwd())
+    filepath = path.relative_to(filepath, base_cwd)
   end
   if path.is_absolute(filepath) then
     -- filter for cwd only
     if opts.cwd_only then
-      if not path.is_relative_to(filepath, opts.cwd or utils.cwd()) then
+      if not path.is_relative_to(filepath, base_cwd) then
         return nil
       end
     end

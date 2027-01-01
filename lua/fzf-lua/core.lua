@@ -50,8 +50,7 @@ M.ACTION_DEFINITIONS = {
       if o.cwd_only then
         return "Show all files"
       else
-        return "Filter "
-          .. FzfLua.utils.ansi_codes.blue(path.HOME_to_tilde((o.cwd or vim.uv.cwd())))
+        return "Filter " .. FzfLua.utils.ansi_codes.blue(path.HOME_to_tilde(utils.cwd(o)))
       end
     end,
   },
@@ -431,7 +430,7 @@ M.fzf = function(contents, opts)
     fzf_cli_args,
     {
       fzf_bin = opts.fzf_bin,
-      cwd = opts.cwd,
+      cwd = utils.cwd(opts),
       pipe_cmd = opts.pipe_cmd,
       silent_fail = opts.silent_fail,
       is_fzf_tmux = opts._is_fzf_tmux,
@@ -887,20 +886,22 @@ M.set_header = function(opts)
     return opts
   end
 
-  ---@param cwd string
+  local cwd = utils.cwd(opts)
+  local base_cwd = (type(opts._cwd) == "string" and #opts._cwd > 0) and opts._cwd or utils.cwd()
+  ---@param dir string
   ---@return string
-  local function normalize_cwd(cwd)
-    if path.is_absolute(cwd) and not path.equals(cwd, utils.cwd()) then
+  local function normalize_cwd(dir)
+    if path.is_absolute(dir) and not path.equals(dir, base_cwd) then
       -- since we're always converting cwd to full path
       -- try to convert it back to relative for display
-      cwd = path.relative_to(cwd, utils.cwd())
+      dir = path.relative_to(dir, base_cwd)
     end
     -- make our home dir path look pretty
-    return path.HOME_to_tilde(cwd)
+    return path.HOME_to_tilde(dir)
   end
 
   if opts.cwd_prompt then
-    opts.prompt = normalize_cwd(opts.cwd or utils.cwd())
+    opts.prompt = normalize_cwd(cwd)
     if tonumber(opts.cwd_prompt_shorten_len)
       and #opts.prompt >= tonumber(opts.cwd_prompt_shorten_len) then
       opts.prompt = path.shorten(opts.prompt, tonumber(opts.cwd_prompt_shorten_val) or 1)
@@ -919,10 +920,10 @@ M.set_header = function(opts)
         -- do not display header when we're inside our
         -- cwd unless the caller specifically requested
         if opts.cwd_header == false or opts.cwd_prompt and opts.cwd_header == nil
-          or opts.cwd_header == nil and (not opts.cwd or path.equals(opts.cwd, utils.cwd())) then
+          or opts.cwd_header == nil and (not opts.cwd or path.equals(cwd, base_cwd)) then
           return
         end
-        return normalize_cwd(opts.cwd or utils.cwd())
+        return normalize_cwd(cwd)
       end,
     },
     search = {

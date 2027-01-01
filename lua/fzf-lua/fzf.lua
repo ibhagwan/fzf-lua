@@ -37,6 +37,7 @@ function M.raw_fzf(contents, fzf_cli_args, opts)
     opts = {}
   end
   local cmd = { opts.fzf_bin or "fzf" }
+  local cwd = utils.cwd(opts)
   local outputtmpname = utils.tempname()
 
   -- we use a temporary env $FZF_DEFAULT_COMMAND instead of piping
@@ -90,7 +91,7 @@ function M.raw_fzf(contents, fzf_cli_args, opts)
       args = raw_args,
       item = item,
       outfile = outputtmpname,
-      cwd = opts.cwd,
+      cwd = cwd,
     }
   else
     -- legacy shell route: redirect fzf's stdout to the result file
@@ -253,7 +254,7 @@ function M.raw_fzf(contents, fzf_cli_args, opts)
     f:close()
   end
   jobstart(shell_cmd, {
-    cwd = opts.cwd,
+    cwd = cwd,
     pty = true,
     env = job_env,
     on_exit = function(_, rc, _)

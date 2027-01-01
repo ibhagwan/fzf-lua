@@ -61,7 +61,8 @@ local filter_buffers = function(opts, unfiltered)
         excluded[b] = true
       elseif opts.no_term_buffers and utils.is_term_buffer(b) then
         excluded[b] = true
-      elseif opts.cwd_only and not path.is_relative_to(vim.api.nvim_buf_get_name(b), utils.cwd()) then
+      elseif opts.cwd_only
+        and not path.is_relative_to(vim.api.nvim_buf_get_name(b), utils.cwd(opts)) then
         excluded[b] = true
       elseif opts.cwd and not path.is_relative_to(vim.api.nvim_buf_get_name(b), opts.cwd) then
         excluded[b] = true
@@ -184,9 +185,13 @@ local function gen_buffer_entry(opts, buf, max_bufnr, cwd, prefix)
       if #bname >= #sep and bname:sub(-#sep) == sep then
         bname = bname:sub(1, #bname - #sep)
       end
-      return make_entry.file(
-        bname, vim.tbl_extend("force", opts, { cwd = cwd or opts.cwd or utils.cwd() })
-      )
+      local file_opts = { cwd = cwd or utils.cwd(opts) }
+      if cwd then
+        -- `cwd` here is a tab display cwd; cwd_only was already applied
+        -- against the picker cwd by `filter_buffers`.
+        file_opts.cwd_only = false
+      end
+      return make_entry.file(bname, vim.tbl_extend("force", opts, file_opts))
     end
   end)()
   if buf.flag == "%" then
@@ -455,7 +460,7 @@ M.tabs = function(opts)
         local title, fn_title_hl = opt_hl(tabnr, "tab_title", function(s)
           return string.format(
             "%s%s#%d%s", s, utils.nbsp, tabnr,
-            (utils.cwd() == tab_cwd and "" or string.format(": %s", tab_cwd_tilde))
+            (utils.cwd(opts) == tab_cwd and "" or string.format(": %s", tab_cwd_tilde))
           )
         end, utils.ansi_codes[opts.hls.tab_title]
         )

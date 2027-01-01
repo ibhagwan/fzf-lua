@@ -408,8 +408,9 @@ end
 ---@param buf integer buffer id
 ---@param seq number
 ---@param diff_opts? vim.text.diff.Opts
+---@param cwd? string
 ---@return string[], integer
-local function undo_diff(buf, seq, diff_opts)
+local function undo_diff(buf, seq, diff_opts, cwd)
   local info = load_undo_buf(buf)
   local file = vim.api.nvim_buf_get_name(buf)
 
@@ -435,7 +436,7 @@ local function undo_diff(buf, seq, diff_opts)
   ) --[[@as string]]
   local lines = vim.split(diff, "\n")
   table.remove(lines)
-  file = path.relative_to(file, utils.cwd())
+  file = path.relative_to(file, cwd or utils.cwd())
   table.insert(lines, 1, string.format("diff --git a/%s b/%s", file, file))
   table.insert(lines, 2, string.format("--- a/%s", file))
   table.insert(lines, 3, string.format("+++ b/%s", file))
@@ -469,7 +470,7 @@ end
 function M.builtin:new(o, opts)
   M.builtin.super.new(self, o, opts)
   self.buf = utils.CTX().bufnr
-  self.file = path.relative_to(vim.api.nvim_buf_get_name(self.buf), utils.cwd())
+  self.file = path.relative_to(vim.api.nvim_buf_get_name(self.buf), utils.cwd(opts))
   self.diff_opts = o.diff_opts
   self.show_buf = o.show_buf
   return self
@@ -492,7 +493,7 @@ function M.builtin:populate_preview_buf(entry_str)
   local seq_str = utils.strip_ansi_coloring(entry_str):match("%d+")
   if not seq_str then return end
   local seq = assert(utils.tointeger(seq_str))
-  local lines, buf = undo_diff(self.buf, seq, self.diff_opts)
+  local lines, buf = undo_diff(self.buf, seq, self.diff_opts, utils.cwd(self.opts))
   if seq > 0 and not self.show_buf then
     if not self.diff_buf or not vim.api.nvim_buf_is_valid(self.diff_buf) then
       self.diff_buf = self:get_tmp_buffer()
@@ -549,7 +550,7 @@ function M.native:cmdline(o)
     local seq_str = utils.strip_ansi_coloring(entries[1]):match("%d+")
     if not seq_str then return utils.shell_nop() end
     local seq = assert(utils.tointeger(seq_str))
-    local lines = undo_diff(self.buf, seq, self.diff_opts)
+    local lines = undo_diff(self.buf, seq, self.diff_opts, utils.cwd(self.opts))
     return table.concat(lines, "\r\n")
   end, self.opts, "{}")
   if self.pager then

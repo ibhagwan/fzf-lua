@@ -1039,7 +1039,7 @@ M.spawn_stdio = function(opts)
   if not fn_transform and not fn_postprocess then posix_exec(content) end
 
   return M.spawn({
-    cwd = opts.cwd,
+    cwd = opts.cwd or opts._cwd,
     cmd = cmd,
     cb_finish = on_finish,
     cb_write = on_write,

@@ -11,7 +11,7 @@ local quickfix_run = function(opts, cfg)
   opts = config.normalize_opts(opts, cfg)
   if not opts then return end
 
-  opts.cwd = opts.cwd or utils.cwd()
+  opts.cwd = utils.cwd(opts)
 
   local function getlist()
     if opts.__locations then return nil end

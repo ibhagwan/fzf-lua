@@ -158,7 +158,7 @@ M.oldfiles = function(opts, globals)
   end
 
   -- for 'file_ignore_patterns' to work on relative paths
-  opts.cwd = opts.cwd or utils.cwd()
+  opts.cwd = utils.cwd(opts)
   return core.fzf_exec(contents, opts)
 end
 

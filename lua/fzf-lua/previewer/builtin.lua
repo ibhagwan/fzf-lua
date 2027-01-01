@@ -572,7 +572,7 @@ local function replace_placeholder(cmd, placeholder, filepath)
   local append = true
   for i, arg in ipairs(cmd) do
     if type(arg) == "string" and arg:match(placeholder) then
-      cmd[i] = arg:gsub(placeholder, filepath)
+      cmd[i] = arg:gsub(placeholder, function() return filepath end)
       append = false
     end
   end
@@ -594,8 +594,8 @@ function Previewer.buffer_or_file:parse_entry(entry_str, _cb)
   elseif buf and api.nvim_buf_is_valid(buf) then
     -- buffer is not loaded, can happen when calling "lines" with `set nohidden`
     -- or when starting nvim with an arglist, fix entry.path since it contains
-    -- filename only
-    entry.path = path.relative_to(api.nvim_buf_get_name(buf), utils.cwd())
+    -- filename only; keep it absolute for filesystem checks and reads
+    entry.path = api.nvim_buf_get_name(buf)
     if entry.path:find("^fugitive://") then
       api.nvim_buf_call(buf, function()
         api.nvim_exec_autocmds("BufReadCmd", {
@@ -745,7 +745,7 @@ function Previewer.buffer_or_file:populate_terminal_cmd(tmpbuf, entry)
     height     = wincfg.height - 2,
     scaler     = self.ueberzug_scaler,
     path       = entry.path and path.is_absolute(entry.path) and entry.path
-      or path.join({ self.opts.cwd or utils.cwd(), entry.path }),
+      or path.join({ utils.cwd(self.opts), entry.path }),
   }
   local json = vim.json.encode(params)
   -- both 'fs_open|write|close' and 'fn.system' work.
@@ -979,7 +979,7 @@ function Previewer.buffer_or_file:_populate_cmd_preview(tmpbuf, entry, entry_str
     vim.bo[tmpbuf].modifiable = true
     job = api.nvim_buf_call(tmpbuf, function()
       return utils.termopen(entry.cmd, {
-        cwd = self.opts.cwd,
+        cwd = utils.cwd(self.opts),
         on_exit = function()
           cleanup()
           -- run post only after terminal job finished
@@ -1455,7 +1455,7 @@ end
 function Previewer.buffer_or_file:update_title(entry)
   if not self.title then return end
   if entry.title then return self.win:update_preview_title(entry.title) end
-  local filepath, cwd = entry.path, self.opts.cwd
+  local filepath, cwd = entry.path, utils.cwd(self.opts)
   local title = entry.debug and "[DEBUG]" or filepath
       and (cwd and path.relative_to(filepath, cwd) or filepath) or entry.uri or entry.bufname or ""
   -- was transform function defined?
@@ -1525,7 +1525,8 @@ function Previewer.help_tags:parse_entry(entry_str)
   if not tag then
     return { stripped = entry_str }
   end
-  local vimdoc = entry_str:match(string.format("[^%s]+$", utils.nbsp))
+  local parts = vim.split(entry_str, utils.nbsp, { plain = true })
+  local vimdoc = parts[#parts]
   assert(vimdoc and #vimdoc > 0, "help_tags entry missing vimdoc path")
   local ctag = (function()
     -- lazy.nvim can generate helptags from markdown
@@ -1641,7 +1642,13 @@ function Previewer.jumps:parse_entry(entry_str)
     local ok, res = pcall(libuv.expand, filepath)
     if ok then
       local res_str = res --[[@as string]]
-      filepath = path.relative_to(res_str, utils.cwd())
+      filepath = res_str
+      if #filepath > 0 and not path.is_absolute(filepath) then
+        local base_cwd = (type(self.opts._cwd) == "string" and #self.opts._cwd > 0)
+          and self.opts._cwd
+          or utils.cwd()
+        filepath = path.join({ base_cwd, filepath })
+      end
     end
     if not uv.fs_stat(filepath) then
       -- file is not accessible,
@@ -1733,8 +1740,8 @@ function Previewer.quickfix:parse_entry(entry_str)
       lines,
       string.format(
         "%s|%d col %d|%s",
-        path.HOME_to_tilde(path.relative_to(api.nvim_buf_get_name(e.bufnr), utils.cwd())), e.lnum,
-        e.col, e.text
+        path.HOME_to_tilde(path.relative_to(api.nvim_buf_get_name(e.bufnr), utils.cwd(self.opts))),
+        e.lnum, e.col, e.text
       )
     )
   end
@@ -1897,7 +1904,7 @@ function Previewer.vterm:parse_entry(entry_str)
     local cmd = type(cmdspec.cmd) == "table" and cmdspec.cmd or { "sh", "-c", cmdspec.cmd }
     return {
       cmd = cmd,
-      cmd_opts = { env = cmdspec.env },
+      cmd_opts = { env = cmdspec.env, cwd = utils.cwd(self.opts) },
       cleanup = cmdspec.cleanup,
       line = entry.line,
       col = entry.col,

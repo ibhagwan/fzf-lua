@@ -1491,7 +1491,7 @@ end
 ---@return string|string[]
 function M.git_cwd(cmd, opts)
   local git_args = {
-    { "cwd", "-C" },
+    { "cwd", "-C", noexpand = not opts.cwd },
     { "git_dir", "--git-dir" },
     { "git_worktree", "--work-tree" },
     { "git_config", "-c", noexpand = true },
@@ -1503,6 +1503,7 @@ function M.git_cwd(cmd, opts)
   for _, a in ipairs(git_args) do
     o[a[1]] = opts[a[1]]
   end
+  o.cwd = opts.cwd or opts._cwd
   if type(cmd) == "string" then
     local args = ""
     for _, a in ipairs(git_args) do
@@ -1511,7 +1512,7 @@ function M.git_cwd(cmd, opts)
         args = args .. ("%s %s "):format(a[2], libuv.shellescape(o[a[1]]))
       end
     end
-    cmd = cmd:gsub("^git ", "git " .. args)
+    cmd = cmd:gsub("^git ", function() return "git " .. args end)
   elseif type(cmd) == "table" then
     local idx = 2
     cmd = utils.tbl_deep_clone(cmd)
