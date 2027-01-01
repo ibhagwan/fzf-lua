@@ -1627,6 +1627,12 @@ DAP active session frames.
 
 
                                                                               
+dap_sessions                                       *fzf-lua-opts-dap_sessions*
+
+DAP active sessions.
+
+
+                                                                              
 dap_variables                                     *fzf-lua-opts-dap_variables*
 
 DAP active session variables.

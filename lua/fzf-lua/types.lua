@@ -309,6 +309,7 @@ FzfLua.dap_breakpoints = require("fzf-lua.providers.dap").breakpoints
 FzfLua.dap_commands = require("fzf-lua.providers.dap").commands
 FzfLua.dap_configurations = require("fzf-lua.providers.dap").configurations
 FzfLua.dap_frames = require("fzf-lua.providers.dap").frames
+FzfLua.dap_sessions = require("fzf-lua.providers.dap").sessions
 FzfLua.dap_variables = require("fzf-lua.providers.dap").variables
 FzfLua.deregister_ui_select = require("fzf-lua.providers.ui_select").deregister
 FzfLua.diagnostics_document = require("fzf-lua.providers.diagnostic").diagnostics

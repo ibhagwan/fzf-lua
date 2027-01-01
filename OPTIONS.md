@@ -1185,6 +1185,10 @@ DAP configurations.
 
 DAP active session frames.
 
+#### dap_sessions
+
+DAP active sessions.
+
 #### dap_variables
 
 DAP active session variables.
