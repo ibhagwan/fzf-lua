@@ -218,6 +218,7 @@ M.stringify_mt = function(contents, opts)
       "silent",
       "cmd",
       "cwd",
+      "_cwd",
       "cwd_only",
       "stdout",
       "stderr",
@@ -437,7 +438,7 @@ M.stringify = function(contents, opts, fzf_field_index)
       end
 
       local spawn_ok, spawn_err = pcall(libuv.async_spawn, {
-        cwd = opts.cwd,
+        cwd = utils.cwd(opts),
         cmd = contents,
         env = env,
         cb_finish = on_finish,

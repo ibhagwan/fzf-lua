@@ -237,8 +237,9 @@ function Previewer.cmd_async:parse_entry_and_verify(entrystr)
 
   local entry = path.entry_to_file(entrystr, self.opts)
   if not entry.stripped then return end
-  -- make relative for bat's header display
-  local filepath = path.relative_to(entry.bufname or entry.path or "", utils.cwd())
+  -- Keep the operational path absolute so fs_stat/grep_tag/preview commands do
+  -- not depend on the spawning process cwd.
+  local filepath = entry.bufname or entry.path or ""
   if self.opts._ctag then
     if not entry.line or tonumber(entry.line) < 1 then
       -- default tags are without line numbers
@@ -497,8 +498,8 @@ function Previewer.help_tags:cmdline(o)
   o = o or {}
   local act = function(items)
     if not items[1] then return utils.shell_nop() end
-    local vimdoc = items[1]:match(string.format("[^%s]+$", utils.nbsp))
-    assert(vimdoc, "help_tags previewer: unable to parse help file name")
+    local parts = vim.split(items[1], utils.nbsp, { plain = true })
+    local vimdoc = parts[#parts]
     local tag = items[1]:match("^[^%s]+")
     local ext = path.extension(vimdoc)
     local cmd = self.cmd:format(libuv.shellescape(vimdoc))

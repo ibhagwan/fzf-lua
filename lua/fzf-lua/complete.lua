@@ -13,7 +13,7 @@ local M = {}
 --                the original cwd format (i.e $HOME, ~, "./", etc)
 --   fullpath cwd and postfix which will be used as fzf's "--query"
 --   argument to be entered into the prompt automatically
-local function find_toplevel_cwd(maybe_cwd, postfix, orig_cwd)
+local function find_toplevel_cwd(maybe_cwd, postfix, orig_cwd, base_cwd)
   -- expand can fail on open curly braces with:
   -- E5108: Error executing lua Vim:E220: Missing }.
   local ok, _ = pcall(libuv.expand, maybe_cwd)
@@ -23,26 +23,25 @@ local function find_toplevel_cwd(maybe_cwd, postfix, orig_cwd)
   if not orig_cwd then
     orig_cwd = maybe_cwd
   end
-  if vim.fn.isdirectory(
-    libuv.expand(maybe_cwd) --[[@as string]]
-  ) == 1 then
-    local disp_cwd, cwd = maybe_cwd, libuv.expand(maybe_cwd) --[[@as string]]
-    -- returned cwd must be full path
-    if path.has_cwd_prefix(cwd) then
-      cwd = utils.cwd() .. (#cwd > 1 and cwd:sub(2) or "")
-      -- inject "./" only if original path started with it
-      -- otherwise ignore the "." retval from fnamemodify
-      if #orig_cwd > 0 and orig_cwd:sub(1, 1) ~= "." then
-        disp_cwd = nil
-      end
-    elseif not path.is_absolute(cwd) then
-      cwd = path.join({ utils.cwd(), cwd })
+  local expanded = libuv.expand(maybe_cwd) --[[@as string]]
+  local cwd = expanded
+  if path.has_cwd_prefix(cwd) then
+    cwd = base_cwd .. (#cwd > 1 and cwd:sub(2) or "")
+  elseif not path.is_absolute(cwd) then
+    cwd = path.join({ base_cwd, cwd })
+  end
+  if vim.fn.isdirectory(cwd) == 1 then
+    local disp_cwd = maybe_cwd
+    -- inject "./" only if original path started with it
+    -- otherwise ignore the "." retval from fnamemodify
+    if path.has_cwd_prefix(expanded) and #orig_cwd > 0 and orig_cwd:sub(1, 1) ~= "." then
+      disp_cwd = nil
     end
     return disp_cwd, cwd, postfix
   end
   postfix = vim.fn.fnamemodify(maybe_cwd, ":t")
   maybe_cwd = vim.fn.fnamemodify(maybe_cwd, ":h")
-  return find_toplevel_cwd(maybe_cwd, postfix, orig_cwd)
+  return find_toplevel_cwd(maybe_cwd, postfix, orig_cwd, base_cwd)
 end
 
 -- forward and reverse match spaces and single/double quotes
@@ -60,10 +59,11 @@ local set_cmp_opts_path = function(opts)
     col = col + 1
     after = line:sub(col):match(match) or ""
   end
-  local cwd
-  opts._cwd, cwd, opts.query = find_toplevel_cwd(before .. after, nil, nil)
-  opts.prompt = path.add_trailing(opts._cwd or ".")
-  opts.cwd = cwd or opts.cwd or utils.cwd()
+  local cwd, cwd_display
+  local base_cwd = utils.cwd(opts)
+  cwd_display, cwd, opts.query = find_toplevel_cwd(before .. after, nil, nil, base_cwd)
+  opts.prompt = path.add_trailing(cwd_display or ".")
+  opts.cwd = cwd or opts.cwd or base_cwd
   -- completion function rebuilds the line with the full path
   opts.complete = function(selected, o, l, _)
     -- query fuzzy matching is empty
@@ -73,7 +73,7 @@ local set_cmp_opts_path = function(opts)
     local relpath = path.relative_to(path0, opts.cwd)
     local before_path = replace_at > 1 and l:sub(1, replace_at - 1) or ""
     local rest_of_line = #l >= (col + #after) and l:sub(col + #after) or ""
-    local resolved_path = opts._cwd and path.join({ opts._cwd, relpath }) or relpath
+    local resolved_path = cwd_display and path.join({ cwd_display, relpath }) or relpath
     return
     before_path .. resolved_path .. rest_of_line,
     -- this goes to `nvim_win_set_cursor` which is 0-based

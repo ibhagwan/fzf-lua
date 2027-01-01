@@ -38,7 +38,7 @@ M.diagnostics = function(opts)
 
   -- required for relative paths presentation
   if not opts.cwd or #opts.cwd == 0 then
-    opts.cwd = utils.cwd()
+    opts.cwd = utils.cwd(opts)
   else
     opts.cwd_only = true
   end

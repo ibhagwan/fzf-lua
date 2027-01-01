@@ -319,7 +319,7 @@ M.grep_curbuf = function(opts, lgrep)
     utils.info("Rg current buffer requires file on disk")
     return
   else
-    opts.filename = path.relative_to(opts.filename, utils.cwd())
+    opts.filename = path.relative_to(opts.filename, utils.cwd(opts))
   end
 
   -- Persist call options so we don't revert to global grep on `grep_lgrep`

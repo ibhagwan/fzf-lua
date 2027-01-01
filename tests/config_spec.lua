@@ -165,6 +165,38 @@ describe("Testing config version gate", function()
   end)
 end)
 
+describe("Testing cwd normalization", function()
+  local config = require("fzf-lua.config")
+
+  it("clears an explicit empty cwd so _cwd is used", function()
+    local opts = config.normalize_opts({ cwd = "" }, {})
+    eq(opts.cwd, nil)
+    eq(type(opts._cwd), "string")
+    assert.is.True(#opts._cwd > 0)
+  end)
+
+  it("does not restore saved _cwd on resume unless caller passed one", function()
+    local key = "test_cwd_resume_guard"
+    config.resume_set(nil, { _cwd = "/saved", query = "q" }, { __resume_key = key })
+    local opts = config.resume_opts({
+      resume = true,
+      __call_opts = { resume = true },
+      __resume_key = key,
+    })
+    eq(opts._cwd, nil)
+    eq(opts.__call_opts._cwd, nil)
+    eq(opts.query, "q")
+    local kept = config.resume_opts({
+      resume = true,
+      _cwd = "/fresh",
+      __call_opts = { resume = true },
+      __resume_key = key,
+    })
+    eq(kept._cwd, "/fresh")
+    eq(kept.__call_opts._cwd, "/fresh")
+  end)
+end)
+
 describe("Testing preview pager", function()
   local defaults = require("fzf-lua.defaults")
   local utils = require("fzf-lua.utils")

@@ -261,7 +261,7 @@ M.tagstack = function(opts)
 
   local entries = {}
   for i, tag in ipairs(tags) do
-    local bufname = path.HOME_to_tilde(path.relative_to(tag.filename, utils.cwd()))
+    local bufname = path.HOME_to_tilde(path.relative_to(tag.filename, utils.cwd(opts)))
     local buficon, hl
     if opts.file_icons then
       buficon, hl = devicons.get_devicon(bufname)

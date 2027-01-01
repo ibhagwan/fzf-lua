@@ -51,13 +51,15 @@ M.resume_set = function(what, val, opts)
   -- _G.dump("resume_set", key1, utils.map_get(M, key1))
 end
 
----@param opts { resume: boolean, __call_opts: table }
+---@param opts { resume: boolean, __call_opts: table, _cwd?: string }
 ---@return table
 function M.resume_opts(opts)
   assert(opts.resume and opts.__call_opts)
+  local cwd = opts._cwd -- set only by internal re-entry
   local __call_opts = M.resume_get(nil, opts)
-  opts = vim.tbl_deep_extend("keep", opts, __call_opts or {}) --[[@as { resume: boolean, __call_opts: table }]]
+  opts = vim.tbl_deep_extend("keep", opts, __call_opts or {}) --[[@as { resume: boolean, __call_opts: table, _cwd?: string }]]
   opts.__call_opts = vim.tbl_deep_extend("keep", opts.__call_opts, __call_opts or {}) --[[@as table]]
+  opts._cwd, opts.__call_opts._cwd = cwd, cwd
   return opts
 end
 
@@ -722,7 +724,11 @@ function M.normalize_opts(opts, globals, __resume_key) ---@diagnostic disable
   -- other user scenarios which need to use `opts._cwd`, for
   -- exmaple, using the "hide" profile and resuming fzf-lua
   -- from another tab after a `:tcd <dir>` (#1854)
-  opts._cwd = utils.cwd()
+  if type(opts._cwd) ~= "string" or #opts._cwd == 0 then
+    opts._cwd = utils.cwd()
+  end
+
+  if opts.cwd == "" then opts.cwd = nil end
 
   if opts.cwd and #opts.cwd > 0 then
     -- NOTE: on Windows, `expand` will replace all backslashes with forward slashes
@@ -730,20 +736,19 @@ function M.normalize_opts(opts, globals, __resume_key) ---@diagnostic disable
     -- Also reduces double backslashes to a single backslash, we therefore double
     -- the backslashes prior to expanding (#1429)
     opts.cwd = libuv.expand(opts.cwd)
+    if not path.is_absolute(opts.cwd) then
+      -- relative paths in cwd are inaccessible when using multiprocess
+      -- as the external process have no awareness of our current working
+      -- directory so we must convert to full path (#375)
+      opts.cwd = path.join({ opts._cwd, opts.cwd })
+    end
     if not uv.fs_stat(opts.cwd) then
       utils.warn(("Unable to access '%s', removing 'cwd' option."):format(opts.cwd))
       opts.cwd = nil
-    else
-      if not path.is_absolute(opts.cwd) then
-        -- relative paths in cwd are inaccessible when using multiprocess
-        -- as the external process have no awareness of our current working
-        -- directory so we must convert to full path (#375)
-        opts.cwd = path.join({ utils.cwd(), opts.cwd })
-      elseif utils.__IS_WINDOWS and opts.cwd:sub(2) == ":" then
-        -- TODO: upstream bug? on Windows: starting jobs with `cwd = C:` (without separator)
-        -- ignores the cwd argument and starts the job in the current working directory
-        opts.cwd = path.add_trailing(opts.cwd)
-      end
+    elseif utils.__IS_WINDOWS and opts.cwd:sub(2) == ":" then
+      -- TODO: upstream bug? on Windows: starting jobs with `cwd = C:` (without separator)
+      -- ignores the cwd argument and starts the job in the current working directory
+      opts.cwd = path.add_trailing(opts.cwd)
     end
   end
 

@@ -45,6 +45,7 @@ M.helptags = function(opts)
     end
     local all_files = vim.fn.globpath(rtp, "doc/*", true, true)
     for _, fullpath in ipairs(all_files) do
+      fullpath = vim.fn.fnamemodify(fullpath, ":p")
       local file = path.tail(fullpath)
       if file == "tags" then
         add_tag_file("en", fullpath)

@@ -46,6 +46,8 @@ local function parse_entries(s, o)
       e, --[[@as string]]
       o
     )
+    -- Parse relative to the picker cwd (entry_to_file) but emit paths relative
+    -- to the CLI runtime cwd so stdout/Ctrl-Q consumers resolve them correctly.
     e.path = FzfLua.path.relative_to(assert(e.path), FzfLua.utils.cwd())
     return e
   end, s)
@@ -246,11 +248,13 @@ return {
         quit()
       end,
       ["ctrl-x"] = function(_, o)
-        FzfLua.builtin(vim.tbl_deep_extend("force", o.__call_opts, {
+        local call_opts = vim.deepcopy(o.__call_opts)
+        if o._cwd then call_opts._cwd = o._cwd end
+        FzfLua.builtin(vim.tbl_deep_extend("force", call_opts, {
             actions = {
               enter = function(s)
                 if not s[1] then quit() end
-                FzfLua[s[1]](o.__call_opts)
+                FzfLua[s[1]](call_opts)
               end,
             },
           }))

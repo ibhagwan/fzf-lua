@@ -22,6 +22,14 @@ describe("Testing utils module", function()
     utils.__IS_WINDOWS = is_windows
   end)
 
+  it("cwd resolves opts.cwd, then opts._cwd, then runtime cwd", function()
+    eq(utils.cwd(), vim.uv.cwd())
+    eq(utils.cwd({ cwd = "/explicit", _cwd = "/snapshot" }), "/explicit")
+    eq(utils.cwd({ _cwd = "/snapshot" }), "/snapshot")
+    eq(utils.cwd({ cwd = "", _cwd = "/snapshot" }), "/snapshot")
+    eq(utils.cwd({}), vim.uv.cwd())
+  end)
+
   it("version formatter", function()
     eq(utils.ver2str(), nil)
     eq(utils.ver2str(""), nil)

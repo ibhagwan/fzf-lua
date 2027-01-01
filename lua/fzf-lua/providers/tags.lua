@@ -25,9 +25,7 @@ local function get_tags_cmd(opts)
   if opts.filename and #opts.filename > 0 then
     -- tags use relative paths, by now we should
     -- have the correct cwd from `get_ctags_cwd`
-    query = libuv.shellescape(
-      utils.rg_escape(path.relative_to(opts.filename, opts.cwd or utils.cwd()))
-    )
+    query = libuv.shellescape(utils.rg_escape(path.relative_to(opts.filename, utils.cwd(opts))))
   elseif opts.search and #opts.search > 0 then
     filter = ([[%s -v "^!"]]):format(bin)
     query = libuv.shellescape(opts.no_esc and opts.search or utils.rg_escape(opts.search))
@@ -85,7 +83,7 @@ local function tags(opts)
   ---@diagnostic disable-next-line: param-type-mismatch
   if not path.is_absolute(opts._ctags_file) then
     ---@diagnostic disable-next-line: assign-type-mismatch
-    opts._ctags_file = path.join({ opts.cwd or utils.cwd(), opts.ctags_file })
+    opts._ctags_file = path.join({ utils.cwd(opts), opts.ctags_file })
   end
 
   ---@diagnostic disable-next-line: param-type-mismatch
@@ -123,7 +121,7 @@ local function tags(opts)
       opts.cwd = opts.cwd or M._TAGS2CWD[opts._ctags_file]
     else
       ---@diagnostic disable-next-line: param-type-mismatch
-      opts.cwd = opts.cwd or get_ctags_cwd(opts._ctags_file) or path.parent(opts.ctags_file)
+      opts.cwd = opts.cwd or get_ctags_cwd(opts._ctags_file) or path.parent(opts._ctags_file)
       M._TAGS2CWD[opts._ctags_file] = opts.cwd
     end
   end
