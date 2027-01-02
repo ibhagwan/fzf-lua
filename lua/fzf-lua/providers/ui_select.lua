@@ -112,6 +112,7 @@ M.ui_select = function(items, ui_opts, on_choice)
     ---@diagnostic disable-next-line: call-non-callable
     opts = opts(ui_opts, items)
   end
+  opts = opts or {}
 
   -- ui.select is code actions
   -- inherit from defaults if not triggered by lsp_code_actions
@@ -165,14 +166,11 @@ M.ui_select = function(items, ui_opts, on_choice)
     _OPTS_ONCE = nil
   end
 
-  -- disable hide profile unless specifically requested, must be set
-  -- prior to `normalize_opts` as the "hide" profile's `enrich` needs
-  -- this to skip setting `<Esc>` to hide (post-merge so that an
-  -- explicit `no_hide=false` sent via `_OPTS_ONCE` is respected)
-  if ui_opts.kind == "codeaction" then
-    -- casues issues with abort as on_choice(nil) won't be called (#2439)
-    opts.no_hide = opts.no_hide == nil and true or opts.no_hide
-  end
+  -- Disable hide profile unless specifically requested; hiding leaves
+  -- `vim.ui.select` pending instead of calling `on_choice(nil, nil)` on
+  -- abort. Must be set prior to `normalize_opts` so the "hide" profile's
+  -- `enrich` skips setting `<Esc>` to hide.
+  opts.no_hide = opts.no_hide == nil and true or opts.no_hide
 
   opts = config.normalize_opts(opts, "ui_select")
   if not opts then return end

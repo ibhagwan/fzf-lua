@@ -58,6 +58,9 @@ local function open_picker(items, preview_lines, ui_opts)
   ---@diagnostic disable-next-line: redefined-local
   exec_lua(function(items, preview_lines, ui_opts)
     _G._ui_select_choice = nil
+    _G._ui_select_calls = 0
+    _G._ui_select_item = nil
+    _G._ui_select_idx = nil
     _G._ui_select_errors = nil
     local buf = vim.api.nvim_create_buf(false, true)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, preview_lines)
@@ -66,7 +69,10 @@ local function open_picker(items, preview_lines, ui_opts)
       preview_item = function() return { buf = buf } end,
     })
     local ok, err = pcall(vim.ui.select, items, opts, function(item, idx)
+      _G._ui_select_calls = _G._ui_select_calls + 1
       _G._ui_select_choice = { item = item, idx = idx }
+      _G._ui_select_item = item
+      _G._ui_select_idx = idx
     end)
     if not ok then
       _G._ui_select_errors = tostring(err)
@@ -161,12 +167,36 @@ T["ui_select"]["async preview_item opens without crash"] = function()
   close_picker("<esc>")
 end
 
-T["ui_select"]["abort via esc"] = function()
+T["ui_select"]["abort via esc calls on_choice once with nil"] = function()
   reload({ "default" })
   register()
   open_picker({ "alpha" }, { "esc-preview" })
   close_picker("<esc>")
-  eq(child.lua_get([[_G._ui_select_choice]]), vim.NIL)
+  child.wait_until(function()
+    return child.lua_get([[_G._ui_select_calls]]) == 1
+  end, 5000)
+  sleep(100)
+  eq(child.lua_get([[_G._ui_select_calls]]), 1)
+  eq(child.lua_get([[_G._ui_select_item]]), vim.NIL)
+  eq(child.lua_get([[_G._ui_select_idx]]), vim.NIL)
+end
+
+T["ui_select"]["select calls on_choice once with item and index"] = function()
+  reload({ "default" })
+  register()
+  open_picker({ "alpha", "beta" }, { "select-preview" })
+  wait_preview_rendered("1. alpha")
+  type_keys("<cr>")
+  child.wait_until(function()
+    return child.lua_get([[_G._fzf_lua_on_create]]) == vim.NIL
+  end, 5000)
+  child.wait_until(function()
+    return child.lua_get([[_G._ui_select_calls]]) == 1
+  end, 5000)
+  sleep(100)
+  eq(child.lua_get([[_G._ui_select_calls]]), 1)
+  eq(child.lua_get([[_G._ui_select_item]]), "alpha")
+  eq(child.lua_get([[_G._ui_select_idx]]), 1)
 end
 
 -- #2795: opts sent once from `lsp_code_actions` (`_OPTS_ONCE`) must be
@@ -282,6 +312,18 @@ T["ui_select"]["once opts merged with preview_item #2795"] = function()
   eq(captured.esc_action_type, "nil")
   close_picker("<esc>")
   eq(child.lua_get([[(require("fzf-lua.config").__resume_data or {}).contents]]), vim.NIL)
+end
+
+T["ui_select"]["registered function opts returning nil falls back to defaults"] = function()
+  reload({ "default" })
+  exec_lua([[FzfLua.register_ui_select(function() return nil end)]])
+  open_picker({ "alpha" }, { "nil-opts-preview" })
+  close_picker("<esc>")
+  child.wait_until(function()
+    return child.lua_get([[_G._ui_select_calls]]) == 1
+  end, 5000)
+  eq(child.lua_get([[_G._ui_select_calls]]), 1)
+  eq(child.lua_get([[_G._ui_select_item]]), vim.NIL)
 end
 
 T["ui_select"]["registered function opts receive (ui_opts, items) #2770"] = function()
